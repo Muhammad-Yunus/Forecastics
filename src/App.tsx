@@ -70,6 +70,7 @@ export default function App() {
   const [sourceSearch, setSourceSearch] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [presetsDialogOpen, setPresetsDialogOpen] = useState(false);
   const [createSourceTrigger, setCreateSourceTrigger] = useState(0);
 
   const [latestExecution, setLatestExecution] = useState<ForecastExecutionResult | null>(null);
@@ -171,6 +172,7 @@ export default function App() {
         <ProjectsHeaderControls
           searchQuery={projectSearch}
           onSearchChange={setProjectSearch}
+          onOpenPresets={() => setPresetsDialogOpen(true)}
           onNewProject={() => setCreateDialogOpen(true)}
           onImportProject={() => setImportDialogOpen(true)}
         />
@@ -241,6 +243,8 @@ export default function App() {
             onCreateDialogOpenChange={setCreateDialogOpen}
             importDialogOpen={importDialogOpen}
             onImportDialogOpenChange={setImportDialogOpen}
+            presetsDialogOpen={presetsDialogOpen}
+            onPresetsDialogOpenChange={setPresetsDialogOpen}
           />
         )}
 

@@ -1,10 +1,10 @@
 {
   "seq": {
-    "projects": 24,
-    "pipelines": 24,
+    "projects": 25,
+    "pipelines": 25,
     "dataSources": 16,
     "models": 4,
-    "deployments": 24,
+    "deployments": 25,
     "telemetryLogs": 32
   },
   "projects": [

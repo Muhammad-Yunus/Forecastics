@@ -18,3 +18,6 @@
 {"id":54,"traceId":"tr_mxscdyuz_c902cb","timestamp":"2026-12-18T02:01:27.227Z","level":"WARN","component":"engine","message":"Cycle detected in pipeline graph — broke feedback loop automatically","projectId":24,"metadata":{"sourceName":"Trainer (API Payload)"}}
 {"id":57,"traceId":"tr_mxscdyvo_9dc836","timestamp":"2026-12-18T02:01:27.276Z","level":"INFO","component":"firmware","message":"Built ESP32-S3 firmware zip (5884 bytes, quant=INT8 Quantized (CMSIS/ESP-DSP))","projectId":24}
 {"id":59,"traceId":"tr_mxsce2ow_4099aa","timestamp":"2026-12-18T02:01:32.215Z","level":"INFO","component":"firmware","message":"Built ESP32 firmware zip (5841 bytes, quant=FP32 Float)","projectId":24}
+{"id":60,"traceId":"tr_mxsd7moj_957d09","timestamp":"2026-12-18T02:24:31.123Z","level":"INFO","component":"system","message":"Forecastics Studio listening on port 3000 (repoMode=file)"}
+{"id":61,"traceId":"tr_mxsdcygz_06e2f7","timestamp":"2026-12-18T02:28:39.683Z","level":"INFO","component":"system","message":"Forecastics Studio listening on port 3000 (repoMode=file)"}
+{"id":63,"traceId":"tr_mxsdd4wx_538ad8","timestamp":"2026-12-18T02:28:48.034Z","level":"WARN","component":"api","message":"POST /api/projects/from-preset -> 404 (1.0 ms)","method":"POST","path":"/api/projects/from-preset","statusCode":404,"durationMs":1.02}

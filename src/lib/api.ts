@@ -115,6 +115,19 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  createProjectFromPreset: (presetId: string, name?: string) =>
+    requestJson<{ project: ProjectRecord }>('/api/projects/from-preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ presetId, ...(name ? { name } : {}) }),
+    }),
+
+  syncMissingPresets: () =>
+    requestJson<{ createdCount: number; createdProjects: ProjectRecord[]; totalPresets: number }>(
+      '/api/projects/sync-presets',
+      { method: 'POST' },
+    ),
+
   getProject: (id: number) =>
     requestJson<{
       project: ProjectRecord;

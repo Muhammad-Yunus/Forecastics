@@ -23,7 +23,16 @@ import {
   testDataSourceConnection,
   broadcastWs,
 } from './server/connectors/connectorManager.ts';
-import { provisionInitialCatalogIfNeeded } from './server/bootstrap/catalogProvisioner.ts';
+import {
+  instantiatePresetProject,
+  provisionInitialCatalogIfNeeded,
+  syncMissingPresetProjects,
+} from './server/bootstrap/catalogProvisioner.ts';
+import {
+  PROJECT_PRESETS,
+  getCoveredCatalogBlockCount,
+  getPresetBlockTypes,
+} from './src/data/projectPresets.ts';
 import {
   checkPostgresConnection,
   closePgPool,
@@ -490,6 +499,61 @@ async function startServer() {
         edgesJson: (parsed.data.edgesJson || []) as PipelineEdge[],
       });
       res.status(201).json({ project: created });
+    }),
+  );
+
+  app.get(
+    '/api/presets',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const coverage = getCoveredCatalogBlockCount();
+      res.json({
+        presets: PROJECT_PRESETS.map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          category: p.category,
+          status: p.status,
+          samplingRateHz: p.samplingRateHz,
+          windowSize: p.windowSize,
+          windowUnit: p.windowUnit,
+          modelSummary: p.modelSummary,
+          sourceLabel: p.sourceLabel,
+          horizonSteps: p.horizonSteps,
+          targetMcu: p.targetMcu,
+          blocks: getPresetBlockTypes(p),
+        })),
+        coverage: {
+          totalPresets: PROJECT_PRESETS.length,
+          ...coverage,
+        },
+      });
+    }),
+  );
+
+  app.post(
+    '/api/projects/from-preset',
+    asyncHandler(async (req: Request, res: Response) => {
+      const presetId = typeof req.body?.presetId === 'string' ? req.body.presetId.trim() : '';
+      const customName = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
+      if (!presetId) {
+        res.status(400).json({ error: 'presetId is required', traceId: getTraceId(res) });
+        return;
+      }
+      const exists = PROJECT_PRESETS.some((p) => p.id === presetId);
+      if (!exists) {
+        res.status(404).json({ error: `Preset '${presetId}' not found`, traceId: getTraceId(res) });
+        return;
+      }
+      const created = await instantiatePresetProject(presetId, customName);
+      res.status(201).json({ project: created });
+    }),
+  );
+
+  app.post(
+    '/api/projects/sync-presets',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const result = await syncMissingPresetProjects();
+      res.json(result);
     }),
   );
 

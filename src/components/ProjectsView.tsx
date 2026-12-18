@@ -17,17 +17,27 @@ import {
   Select,
 } from '@fluentui/react-components';
 import {
+  CheckCircle2,
   Copy,
+  Cpu,
   Download,
   FolderOpen,
+  Layers,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Rocket,
   Search,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { createStarterForecastGraph } from '../data/nodeCatalog';
+import {
+  getCoveredCatalogBlockCount,
+  getPresetBlockTypes,
+  PROJECT_PRESETS,
+  type ProjectPresetSpec,
+} from '../data/projectPresets';
 import { api } from '../lib/api';
 import type {
   DashboardSummary,
@@ -47,6 +57,8 @@ interface ProjectsViewProps {
   onCreateDialogOpenChange: (open: boolean) => void;
   importDialogOpen: boolean;
   onImportDialogOpenChange: (open: boolean) => void;
+  presetsDialogOpen: boolean;
+  onPresetsDialogOpenChange: (open: boolean) => void;
 }
 
 const CATEGORIES: ProjectCategory[] = [
@@ -153,6 +165,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onCreateDialogOpenChange,
   importDialogOpen,
   onImportDialogOpenChange,
+  presetsDialogOpen,
+  onPresetsDialogOpenChange,
 }) => {
   const [activeFilter, setActiveFilter] = useState<string>('All');
   const [newName, setNewName] = useState('');
@@ -160,12 +174,35 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [newFs, setNewFs] = useState('1');
   const [newWin, setNewWin] = useState('168');
   const [newWinUnit, setNewWinUnit] = useState('hrs');
-  const [starterTemplate, setStarterTemplate] = useState<'starter' | 'blank'>('starter');
+  const [starterTemplate, setStarterTemplate] = useState<string>('starter');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [actionError, setActionError] = useState('');
   const [importJsonText, setImportJsonText] = useState('');
+  const [presetCategory, setPresetCategory] = useState<string>('All');
+  const [presetSearch, setPresetSearch] = useState('');
+  const [creatingPresetId, setCreatingPresetId] = useState<string | null>(null);
+  const [syncingPresets, setSyncingPresets] = useState(false);
+  const [presetNotice, setPresetNotice] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const coverage = useMemo(() => getCoveredCatalogBlockCount(), []);
+  const existingNames = useMemo(() => new Set(projects.map((p) => p.name)), [projects]);
+
+  const filteredPresets = useMemo(() => {
+    const q = presetSearch.trim().toLowerCase();
+    return PROJECT_PRESETS.filter((preset) => {
+      if (presetCategory !== 'All' && preset.category !== presetCategory) return false;
+      if (!q) return true;
+      const blocks = getPresetBlockTypes(preset).join(' ').toLowerCase();
+      return (
+        preset.name.toLowerCase().includes(q) ||
+        preset.description.toLowerCase().includes(q) ||
+        preset.modelSummary.toLowerCase().includes(q) ||
+        blocks.includes(q)
+      );
+    });
+  }, [presetCategory, presetSearch]);
 
   const filteredProjects = useMemo(() => {
     return projects.filter((p) => {
@@ -187,36 +224,94 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     });
   }, [projects, searchQuery, activeFilter]);
 
+  const handleTemplateSelect = (value: string) => {
+    setStarterTemplate(value);
+    const matched = PROJECT_PRESETS.find((p) => p.id === value);
+    if (matched) {
+      setNewCategory(matched.category);
+      setNewFs(String(matched.samplingRateHz));
+      setNewWin(String(matched.windowSize));
+      setNewWinUnit(matched.windowUnit);
+    }
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) {
+    const matchedPreset = PROJECT_PRESETS.find((p) => p.id === starterTemplate);
+    if (!newName.trim() && !matchedPreset) {
       setFormError('Project name is required.');
       return;
     }
     setSubmitting(true);
     setFormError('');
     try {
-      const graph = starterTemplate === 'starter' ? createStarterForecastGraph() : { nodes: [], edges: [] };
-      const res = await api.createProject({
-        name: newName.trim(),
-        category: newCategory,
-        status: 'Draft',
-        samplingRateHz: Math.max(0.001, Number(newFs) || 1),
-        windowSize: Math.max(8, Number(newWin) || 168),
-        windowUnit: newWinUnit.trim() || 'hrs',
-        modelSummary: starterTemplate === 'starter' ? 'LSTM + Confidence Estimator' : 'Unconfigured',
-        sourceLabel: starterTemplate === 'starter' ? 'MQTT Data Stream' : 'Unbound',
-        nodesJson: graph.nodes,
-        edgesJson: graph.edges,
-      });
+      let createdProjectId: number;
+      if (matchedPreset) {
+        const res = await api.createProjectFromPreset(
+          matchedPreset.id,
+          newName.trim() || undefined,
+        );
+        createdProjectId = res.project.id;
+      } else {
+        const graph =
+          starterTemplate === 'starter' ? createStarterForecastGraph() : { nodes: [], edges: [] };
+        const res = await api.createProject({
+          name: newName.trim(),
+          category: newCategory,
+          status: 'Draft',
+          samplingRateHz: Math.max(0.000001, Number(newFs) || 1),
+          windowSize: Math.max(8, Number(newWin) || 168),
+          windowUnit: newWinUnit.trim() || 'hrs',
+          modelSummary:
+            starterTemplate === 'starter' ? 'LSTM + Confidence Estimator' : 'Unconfigured',
+          sourceLabel: starterTemplate === 'starter' ? 'MQTT Data Stream' : 'Unbound',
+          nodesJson: graph.nodes,
+          edgesJson: graph.edges,
+        });
+        createdProjectId = res.project.id;
+      }
       setNewName('');
       onCreateDialogOpenChange(false);
       await onRefresh();
-      onOpenCanvas(res.project.id);
+      onOpenCanvas(createdProjectId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to create project');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCreateFromPreset = async (preset: ProjectPresetSpec) => {
+    setCreatingPresetId(preset.id);
+    setPresetNotice('');
+    setActionError('');
+    try {
+      const res = await api.createProjectFromPreset(preset.id);
+      await onRefresh();
+      onPresetsDialogOpenChange(false);
+      onOpenCanvas(res.project.id);
+    } catch (err) {
+      setPresetNotice(err instanceof Error ? err.message : 'Failed creating project from preset');
+    } finally {
+      setCreatingPresetId(null);
+    }
+  };
+
+  const handleSyncMissingPresets = async () => {
+    setSyncingPresets(true);
+    setPresetNotice('');
+    try {
+      const res = await api.syncMissingPresets();
+      await onRefresh();
+      setPresetNotice(
+        res.createdCount > 0
+          ? `Restored ${res.createdCount} missing preset project${res.createdCount > 1 ? 's' : ''} into workspace.`
+          : `All ${res.totalPresets} preset projects are already active in your workspace.`,
+      );
+    } catch (err) {
+      setPresetNotice(err instanceof Error ? err.message : 'Failed syncing missing presets');
+    } finally {
+      setSyncingPresets(false);
     }
   };
 
@@ -389,9 +484,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               ? 'Create a new signal forecasting project to assemble DSP preprocessing blocks, connect a live MQTT, Modbus, CSV, or Web Serial source, and train real edge models.'
               : 'Adjust your search query or category filter to view projects.'}
           </p>
-          <div className="flex items-center justify-center gap-2.5 mt-5">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
             <Button
               appearance="primary"
+              icon={<Layers className="w-4 h-4" />}
+              onClick={() => onPresetsDialogOpenChange(true)}
+            >
+              Browse {PROJECT_PRESETS.length} Presets
+            </Button>
+            <Button
+              appearance="outline"
               icon={<Plus className="w-4 h-4" />}
               onClick={() => onCreateDialogOpenChange(true)}
             >
@@ -574,10 +676,21 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     <Select
                       id="proj-tpl"
                       value={starterTemplate}
-                      onChange={(_, d) => setStarterTemplate(d.value as 'starter' | 'blank')}
+                      onChange={(_, d) => handleTemplateSelect(d.value)}
                     >
-                      <option value="starter">Standard Forecasting DAG (6 Nodes)</option>
-                      <option value="blank">Blank Canvas</option>
+                      <optgroup label="Default Starters">
+                        <option value="starter">Standard Forecasting DAG (6 Nodes)</option>
+                        <option value="blank">Blank Canvas</option>
+                      </optgroup>
+                      <optgroup
+                        label={`${PROJECT_PRESETS.length} Full-Coverage Presets (${coverage.coveredBlocks}/${coverage.totalCatalogBlocks} Blocks)`}
+                      >
+                        {PROJECT_PRESETS.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.name} — {preset.modelSummary}
+                          </option>
+                        ))}
+                      </optgroup>
                     </Select>
                   </div>
                 </div>
@@ -680,6 +793,162 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </DialogBody>
         </DialogSurface>
       </Dialog>
+      {/* Preset Pipeline Library Modal (20 Presets / 64 Node Blocks) */}
+      <Dialog open={presetsDialogOpen} onOpenChange={(_, d) => onPresetsDialogOpenChange(d.open)}>
+        <DialogSurface style={{ maxWidth: '1040px', width: '94vw' }}>
+          <DialogBody>
+            <DialogTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2 pr-4">
+                <div className="flex items-center gap-2.5">
+                  <Layers className="w-5 h-5 text-[#15803D]" />
+                  <span>Preset Pipeline Library</span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D] text-[11px] font-semibold tabular-nums">
+                    {PROJECT_PRESETS.length} Presets · {coverage.coveredBlocks}/
+                    {coverage.totalCatalogBlocks} Node Blocks
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingPresets}
+                  onClick={() => void handleSyncMissingPresets()}
+                  className="h-8 px-3 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingPresets ? 'animate-spin' : ''}`} />
+                  {syncingPresets ? 'Restoring...' : 'Restore Missing Presets'}
+                </button>
+              </div>
+            </DialogTitle>
+            <DialogContent className="space-y-3 pt-2">
+              {presetNotice && (
+                <div className="px-3 py-2 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D] text-[12px]">
+                  {presetNotice}
+                </div>
+              )}
+
+              {/* Search & Domain Filters */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {['All', ...CATEGORIES].map((cat) => {
+                    const active = presetCategory === cat;
+                    const count =
+                      cat === 'All'
+                        ? PROJECT_PRESETS.length
+                        : PROJECT_PRESETS.filter((p) => p.category === cat).length;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setPresetCategory(cat)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#15803D] text-white border-[#15803D]'
+                            : 'bg-white text-[#334155] border-[#E2E8F0] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        {cat} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={presetSearch}
+                    onChange={(e) => setPresetSearch(e.target.value)}
+                    placeholder="Filter preset or block name..."
+                    className="h-8 pl-8 pr-3 w-60 rounded-md border border-[#CBD5E1] bg-white text-[12px] text-[#0F172A] placeholder-[#94A3B8] focus:outline-none focus:border-[#16A34A]"
+                  />
+                </div>
+              </div>
+
+              {/* 2-Column Preset Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[58vh] overflow-y-auto pr-1">
+                {filteredPresets.map((preset) => {
+                  const blocks = getPresetBlockTypes(preset);
+                  const catStyle =
+                    CATEGORY_BADGE_STYLES[preset.category] ||
+                    'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]';
+                  const isActiveInWorkspace = existingNames.has(preset.name);
+                  const isBusy = creatingPresetId === preset.id;
+
+                  return (
+                    <div
+                      key={preset.id}
+                      className="bg-white border border-[#E2E8F0] rounded-lg p-3.5 flex flex-col justify-between gap-2.5 hover:border-[#86EFAC] transition-colors"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h4
+                              className="text-[13.5px] font-semibold text-[#0F172A] truncate"
+                              title={preset.name}
+                            >
+                              {preset.name}
+                            </h4>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10.5px] font-medium border ${catStyle}`}
+                              >
+                                {preset.category}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#475569] text-[10.5px] font-mono inline-flex items-center gap-1">
+                                <Cpu className="w-2.5 h-2.5" />
+                                {preset.targetMcu}
+                              </span>
+                              {isActiveInWorkspace && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#E6F4EA] text-[#107C41] text-[10.5px] font-medium inline-flex items-center gap-1">
+                                  <CheckCircle2 className="w-2.5 h-2.5" />
+                                  In Workspace
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <p className="text-[12px] text-[#475569] leading-relaxed">
+                          {preset.description}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-1">
+                          {blocks.map((bt) => (
+                            <span
+                              key={bt}
+                              className="px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-mono text-[10px] text-[#334155]"
+                            >
+                              {bt}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-[#64748B] tabular-nums truncate">
+                          {preset.sourceLabel} · win {preset.windowSize} {preset.windowUnit} · H+
+                          {preset.horizonSteps}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleCreateFromPreset(preset)}
+                          className="h-7 px-3 rounded-md bg-[#15803D] hover:bg-[#166534] text-white text-[11.5px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-60"
+                        >
+                          {isBusy ? 'Creating...' : 'Use Preset'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => onPresetsDialogOpenChange(false)}>
+                Close
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </div>
   );
 };
@@ -687,9 +956,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 export const ProjectsHeaderControls: React.FC<{
   searchQuery: string;
   onSearchChange: (v: string) => void;
+  onOpenPresets: () => void;
   onNewProject: () => void;
   onImportProject: () => void;
-}> = ({ searchQuery, onSearchChange, onNewProject, onImportProject }) => (
+}> = ({ searchQuery, onSearchChange, onOpenPresets, onNewProject, onImportProject }) => (
   <div className="flex items-center gap-2">
     <div className="relative hidden md:block">
       <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -701,6 +971,14 @@ export const ProjectsHeaderControls: React.FC<{
         className="h-8 pl-8 pr-3 w-52 rounded-md border border-[#CBD5E1] bg-white text-[12px] text-[#0F172A] placeholder-[#94A3B8] focus:outline-none focus:border-[#16A34A]"
       />
     </div>
+    <button
+      type="button"
+      onClick={onOpenPresets}
+      className="h-8 px-3 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+    >
+      <Layers className="w-3.5 h-3.5" />
+      Presets ({PROJECT_PRESETS.length})
+    </button>
     <button
       type="button"
       onClick={onNewProject}
