@@ -2,35 +2,220 @@ import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import {
   Activity,
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpRight,
+  AudioWaveform,
+  BarChart2,
+  BarChart3,
+  Bell,
+  Binary,
+  CloudSun,
+  Compass,
   Cpu,
+  Droplets,
+  FileText,
   Filter,
+  Gauge,
+  GitBranch,
+  GitCommitHorizontal,
   GitMerge,
+  Hash,
+  Hourglass,
+  Layers,
+  LineChart,
+  Maximize2,
+  Minimize2,
+  Network,
   Radio,
+  RefreshCw,
+  Scale,
+  Scissors,
+  Server,
+  ShieldAlert,
   ShieldCheck,
+  Sigma,
   Sliders,
+  SlidersHorizontal,
+  Sparkles,
+  Spline,
+  Target,
+  Thermometer,
+  TrendingUp,
+  Usb,
   Waves,
+  Wind,
 } from 'lucide-react';
 import type { PipelineNodeData } from '../types/foresense';
+
+export const BlockIcon: React.FC<{
+  category: PipelineNodeData['category'];
+  blockType: string;
+  variant?: 'node' | 'catalog';
+  className?: string;
+}> = ({ category, blockType, variant = 'node', className = 'w-3.5 h-3.5 shrink-0' }) => {
+  const tone = (nodeColor: string) =>
+    variant === 'catalog'
+      ? `${className} text-[#475569] group-hover:text-[#15803D] transition-colors`
+      : `${className} ${nodeColor}`;
+
+  if (category === 'sources') {
+    const c = tone('text-[#15803D]');
+    switch (blockType) {
+      case 'mqtt_stream':
+        return <Thermometer className={c} />;
+      case 'web_serial':
+        return <Usb className={c} />;
+      case 'weather_api_stream':
+        return <CloudSun className={c} />;
+      case 'open_meteo_air_quality':
+        return <Wind className={c} />;
+      case 'open_meteo_hydrology':
+        return <Droplets className={c} />;
+      case 'http_in':
+        return <Radio className={c} />;
+      case 'csv_replay':
+        return <FileText className={c} />;
+      case 'modbus_tcp':
+        return <Server className={c} />;
+      default:
+        return <Radio className={c} />;
+    }
+  }
+
+  if (category === 'preprocessing') {
+    const c = tone('text-[#475569]');
+    switch (blockType) {
+      case 'sliding_window':
+        return <Filter className={c} />;
+      case 'dc_offset_removal':
+        return <ArrowDownToLine className={c} />;
+      case 'linear_detrend':
+        return <TrendingUp className={c} />;
+      case 'seasonal_detrend':
+        return <LineChart className={c} />;
+      case 'first_difference':
+        return <GitCommitHorizontal className={c} />;
+      case 'second_difference':
+        return <ArrowUpRight className={c} />;
+      case 'moving_average_fir':
+        return <Waves className={c} />;
+      case 'ema_lowpass':
+        return <Activity className={c} />;
+      case 'butterworth_lowpass':
+        return <AudioWaveform className={c} />;
+      case 'highpass_diff_filter':
+        return <SlidersHorizontal className={c} />;
+      case 'bandpass_biquad':
+        return <Sliders className={c} />;
+      case 'notch_biquad':
+        return <Minimize2 className={c} />;
+      case 'savitzky_golay':
+        return <Spline className={c} />;
+      case 'gaussian_filter':
+        return <Bell className={c} />;
+      case 'median_filter':
+        return <Layers className={c} />;
+      case 'hampel_despiker':
+        return <ShieldAlert className={c} />;
+      case 'kalman_1d':
+        return <Compass className={c} />;
+      case 'anti_alias_decimator':
+        return <Gauge className={c} />;
+      case 'signal_resampler':
+        return <Scale className={c} />;
+      case 'minmax_scaler':
+        return <Maximize2 className={c} />;
+      case 'zscore_scaler':
+        return <Hourglass className={c} />;
+      case 'robust_iqr_scaler':
+        return <Sigma className={c} />;
+      case 'log1p_transform':
+        return <Binary className={c} />;
+      case 'boxcox_transform':
+        return <Sparkles className={c} />;
+      case 'winsorize_clipper':
+        return <Scissors className={c} />;
+      case 'ewma_volatility':
+        return <BarChart2 className={c} />;
+      case 'fft_band_energy':
+        return <BarChart3 className={c} />;
+      case 'autocorrelation_lag':
+        return <RefreshCw className={c} />;
+      default:
+        return <Filter className={c} />;
+    }
+  }
+
+  if (category === 'forecasting') {
+    const c = tone('text-[#15803D]');
+    switch (blockType) {
+      case 'lstm_forecast':
+        return <Cpu className={c} />;
+      case 'gru_forecast':
+        return <RefreshCw className={c} />;
+      case 'patchtst_transformer':
+        return <Hash className={c} />;
+      case 'prophet_forecast':
+        return <TrendingUp className={c} />;
+      case 'auto_arima':
+        return <LineChart className={c} />;
+      case 'sarimax_ridge':
+        return <Waves className={c} />;
+      case 'holt_winters_ets':
+        return <Spline className={c} />;
+      case 'theta_forecaster':
+        return <Compass className={c} />;
+      case 'deepar_predictor':
+        return <Sparkles className={c} />;
+      case 'temporal_cnn':
+        return <Network className={c} />;
+      case 'knn_pattern_forecast':
+        return <GitBranch className={c} />;
+      case 'elm_neural_net':
+        return <Binary className={c} />;
+      case 'svr_rbf_kernel':
+        return <Target className={c} />;
+      case 'quantile_gradient_boost':
+        return <Layers className={c} />;
+      case 'ensemble_blender':
+        return <GitMerge className={c} />;
+      case 'confidence_estimator':
+        return <ShieldCheck className={c} />;
+      default:
+        return <Cpu className={c} />;
+    }
+  }
+
+  switch (blockType) {
+    case 'live_forecast_scope':
+      return <Activity className={tone('text-[#107C41]')} />;
+    case 'conformal_interval_calibrator':
+      return <ShieldCheck className={tone('text-[#107C41]')} />;
+    case 'residual_drift_monitor':
+    case 'ewma_anomaly_detector':
+    case 'page_hinkley_drift':
+      return <AlertTriangle className={tone('text-[#B45309]')} />;
+    case 'zscore_spike_detector':
+    case 'iqr_tukey_fence':
+    case 'threshold_alert':
+      return <ShieldAlert className={tone('text-[#B45309]')} />;
+    case 'horizon_clipper':
+      return <Scissors className={tone('text-[#475569]')} />;
+    case 'forecast_smoother':
+      return <Sliders className={tone('text-[#475569]')} />;
+    case 'peak_trough_analyzer':
+    case 'prediction_metrics_evaluator':
+      return <BarChart3 className={tone('text-[#475569]')} />;
+    default:
+      return <AlertTriangle className={tone('text-[#B45309]')} />;
+  }
+};
 
 const NodeIcon: React.FC<{ category: PipelineNodeData['category']; blockType: string }> = ({
   category,
   blockType,
-}) => {
-  if (category === 'sources') return <Radio className="w-3.5 h-3.5 text-[#15803D]" />;
-  if (category === 'preprocessing') {
-    if (blockType === 'sliding_window') return <Sliders className="w-3.5 h-3.5 text-[#475569]" />;
-    if (blockType === 'seasonal_detrend') return <Waves className="w-3.5 h-3.5 text-[#475569]" />;
-    return <Filter className="w-3.5 h-3.5 text-[#475569]" />;
-  }
-  if (category === 'forecasting') {
-    if (blockType === 'confidence_estimator') {
-      return <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />;
-    }
-    return <Cpu className="w-3.5 h-3.5 text-[#15803D]" />;
-  }
-  if (blockType === 'live_forecast_scope') return <Activity className="w-3.5 h-3.5 text-[#107C41]" />;
-  return <GitMerge className="w-3.5 h-3.5 text-[#475569]" />;
-};
+}) => <BlockIcon category={category} blockType={blockType} variant="node" />;
 
 const InlineNodeSparkline: React.FC<{
   waveform?: number[];

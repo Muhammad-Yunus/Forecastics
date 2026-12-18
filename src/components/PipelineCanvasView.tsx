@@ -55,7 +55,7 @@ import type {
   ProjectRecord,
   TelemetryLogRecord,
 } from '../types/foresense';
-import { SignalFlowNode } from './SignalFlowNode';
+import { BlockIcon, SignalFlowNode } from './SignalFlowNode';
 
 interface PipelineCanvasViewProps {
   project: ProjectRecord | null;
@@ -702,9 +702,16 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
                             })
                           }
                           title="Drag onto canvas or click to insert"
-                          className="flex items-center justify-between px-2 py-1.5 rounded-md text-[12px] text-[#334155] hover:bg-[#F8FAFC] hover:text-[#15803D] cursor-grab active:cursor-grabbing select-none transition-colors"
+                          className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-[12px] text-[#334155] hover:bg-[#F8FAFC] hover:text-[#15803D] cursor-grab active:cursor-grabbing select-none transition-colors"
                         >
-                          <span className="truncate">{item.label}</span>
+                          <span className="flex items-center gap-2 min-w-0">
+                            <BlockIcon
+                              category={item.category}
+                              blockType={item.blockType}
+                              variant="catalog"
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </span>
                           {item.badge && (
                             <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#64748B] text-[9.5px] font-semibold shrink-0">
                               {item.badge}
