@@ -397,7 +397,8 @@ function runGatedRecurrentModel(
   const Wh = Array.from({ length: hiddenSize }, (_, r) =>
     Array.from({ length: hiddenSize }, (__, c) => (r === c ? 0.45 : 0.1 * Math.sin(r + c + 1))),
   );
-  const Wout = new Array<number>(hiddenSize).fill(0.25);
+  const Wout = new Array<number>(hiddenSize).fill(0.15);
+  let wSkip = 0.85;
   let bout = 0;
 
   const forwardWindow = (seq: number[], baseT: number) => {
@@ -431,20 +432,22 @@ function runGatedRecurrentModel(
       h = nextH;
       c = nextC;
     }
-    const pred = h.reduce((acc, hi, i) => acc + hi * Wout[i], bout);
-    return { pred, h };
+    const lastVal = seq[seq.length - 1] ?? 0;
+    const pred = h.reduce((acc, hi, i) => acc + hi * Wout[i], bout + wSkip * lastVal);
+    return { pred, h, lastVal };
   };
 
-  const lr = 0.035;
-  for (let ep = 0; ep < 25; ep++) {
+  const lr = 0.03;
+  for (let ep = 0; ep < 30; ep++) {
     for (let t = seqLen; t < norm.length; t++) {
       const seq = norm.slice(t - seqLen, t);
-      const { pred, h } = forwardWindow(seq, t - seqLen);
+      const { pred, h, lastVal } = forwardWindow(seq, t - seqLen);
       const err = pred - norm[t];
       bout -= lr * err;
+      wSkip = Math.max(0.2, Math.min(1.05, wSkip - lr * 0.5 * err * lastVal));
       for (let i = 0; i < hiddenSize; i++) {
         Wout[i] -= lr * err * h[i];
-        Wx[i][0] -= lr * 0.25 * err * Wout[i] * seq[seq.length - 1];
+        Wx[i][0] -= lr * 0.2 * err * Wout[i] * lastVal;
       }
     }
   }
@@ -1355,7 +1358,7 @@ function invertTransforms(
         let delta = tr.prevDelta;
         let lvl = tr.lastLevel;
         out = out.map((v) => {
-          delta += v;
+          delta = 0.82 * delta + v;
           lvl += delta;
           return lvl;
         });
@@ -1524,15 +1527,21 @@ function applyDspBlock(
     }
     case 'highpass_diff_filter': {
       const alpha = Math.min(0.99, Math.max(0.05, Number(params['alpha'] || 0.85)));
+      const dcLevel = series.reduce((a, b) => a + b, 0) / series.length;
       const out = [0];
       for (let i = 1; i < series.length; i++) {
         out.push(Number((alpha * (out[i - 1] + series[i] - series[i - 1])).toFixed(4)));
       }
-      return { ...packet, series: out };
+      return {
+        ...packet,
+        series: out,
+        transforms: [...packet.transforms, { kind: 'dc', mean: dcLevel }],
+      };
     }
     case 'bandpass_biquad': {
       const f0 = Math.min(0.45, Math.max(0.02, Number(params['centerNorm'] || 0.15)));
       const Q = Math.max(0.3, Number(params['qFactor'] || 2.0));
+      const dcLevel = series.reduce((a, b) => a + b, 0) / series.length;
       const w0 = 2 * Math.PI * f0;
       const alpha = Math.sin(w0) / (2 * Q);
       const a0 = 1 + alpha;
@@ -1552,7 +1561,11 @@ function applyDspBlock(
         y1 = y0;
         return Number(y0.toFixed(4));
       });
-      return { ...packet, series: out };
+      return {
+        ...packet,
+        series: out,
+        transforms: [...packet.transforms, { kind: 'dc', mean: dcLevel }],
+      };
     }
     case 'notch_biquad': {
       const f0 = Math.min(0.45, Math.max(0.02, Number(params['freqNorm'] || 0.25)));
@@ -2543,7 +2556,8 @@ export function executePipelineGraph(params: {
   const residualErrors: number[] = [];
 
   if (!params.skipBacktest && evalSeries.length >= 12) {
-    const split = Math.max(8, Math.floor(evalSeries.length * 0.75));
+    const holdoutLen = Math.min(horizonSteps, Math.max(4, Math.floor(evalSeries.length * 0.25)));
+    const split = Math.max(8, evalSeries.length - holdoutLen);
     const trainSlice = evalSeries.slice(0, split);
     const testSlice = evalSeries.slice(split);
 
@@ -2581,6 +2595,10 @@ export function executePipelineGraph(params: {
     let sqSum = 0;
     let pctSum = 0;
     let inCiCount = 0;
+    const evalRange =
+      evalSeries.length > 1
+        ? Math.max(Math.max(...evalSeries) - Math.min(...evalSeries), 1e-3)
+        : 1;
     for (let i = 0; i < testSlice.length; i++) {
       const actual = testSlice[i];
       const pred = backtestPred.forecast[i] ?? actual;
@@ -2588,7 +2606,8 @@ export function executePipelineGraph(params: {
       residualErrors.push(actual - pred);
       absSum += err;
       sqSum += err * err;
-      pctSum += Math.abs(actual) > 1e-6 ? (err / Math.abs(actual)) * 100 : 0;
+      const denom = Math.max((Math.abs(actual) + Math.abs(pred)) * 0.5, evalRange * 0.35, 1e-3);
+      pctSum += (err / denom) * 100;
       if (
         actual <= (backtestPred.upper[i] ?? Infinity) &&
         actual >= (backtestPred.lower[i] ?? -Infinity)

@@ -150,16 +150,27 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
         ? Number((((logs.length - errorCount) / logs.length) * 100).toFixed(1))
         : 100;
 
-    // Real rate calculation over span of stored events
+    // Real rate calculation over active telemetry intervals
     let msgPerSec = 0;
     if (logs.length >= 2) {
-      const spanSec = Math.max(
-        1,
-        (new Date(logs[logs.length - 1].createdAt).getTime() -
-          new Date(logs[0].createdAt).getTime()) /
-          1000,
-      );
-      msgPerSec = Number((logs.length / spanSec).toFixed(1));
+      const timestamps = logs
+        .map((l) => new Date(l.createdAt).getTime())
+        .filter((t) => Number.isFinite(t));
+      const activeDeltas: number[] = [];
+      for (let i = 1; i < timestamps.length; i++) {
+        const dt = (timestamps[i] - timestamps[i - 1]) / 1000;
+        if (dt > 0 && dt <= 30) activeDeltas.push(dt);
+      }
+      if (activeDeltas.length > 0) {
+        const meanDt = activeDeltas.reduce((a, b) => a + b, 0) / activeDeltas.length;
+        msgPerSec = Number(Math.min(500, 1 / Math.max(0.05, meanDt)).toFixed(1));
+      } else {
+        const spanSec = Math.max(
+          1,
+          (timestamps[timestamps.length - 1] - timestamps[0]) / 1000,
+        );
+        msgPerSec = Number((logs.length / spanSec).toFixed(1));
+      }
     }
 
     const avgWithinCi =

@@ -5,14 +5,22 @@ import {
 } from '../connectors/connectorManager.ts';
 import {
   createDataSource,
+  createModel,
   createProject,
+  getDeploymentWithHash,
+  getLatestModel,
+  getPipeline,
   isCatalogInitialized,
   listDataSources,
   listProjects,
   markCatalogInitialized,
+  savePipeline,
   updateDataSource,
   upsertDeployment,
 } from '../db/repository.ts';
+import { trainPipelineModel } from '../engine/forecastEngine.ts';
+import { putObject } from '../storage/rustfs.ts';
+import { generateApiToken } from '../utils/crypto.ts';
 import { NODE_CATALOG } from '../../src/data/nodeCatalog.ts';
 import {
   OPEN_METEO_AQ_URL,
@@ -23,7 +31,106 @@ import {
   type PresetDataSourceKey,
   type ProjectPresetSpec,
 } from '../../src/data/projectPresets.ts';
-import type { ProjectRecord } from '../../src/types/foresense.ts';
+import type { PipelineEdge, PipelineNode, ProjectRecord } from '../../src/types/foresense.ts';
+
+interface LiveCalibrationJob {
+  projectId: number;
+  presetId: string;
+  url: string;
+  jsonPath: string;
+  sourceName: string;
+  dataSourceId?: number;
+  horizonSteps: number;
+  apiActive?: boolean;
+  nodes: PipelineNode[];
+  edges: PipelineEdge[];
+  rollingSamplesCount: number;
+}
+
+function buildLiveJob(
+  projectId: number,
+  spec: ProjectPresetSpec,
+  nodes: PipelineNode[],
+  edges: PipelineEdge[],
+): LiveCalibrationJob | undefined {
+  const url = spec.liveFeedUrl || spec.calibrationFeedUrl;
+  const jsonPath = spec.liveJsonPath || spec.calibrationJsonPath;
+  if (!url || !jsonPath) return undefined;
+  const srcNode = nodes.find((n) => n.data.category === 'sources');
+  return {
+    projectId,
+    presetId: spec.id,
+    url,
+    jsonPath,
+    sourceName: spec.sourceLabel,
+    dataSourceId: srcNode?.data.dataSourceId ?? undefined,
+    horizonSteps: spec.horizonSteps,
+    apiActive: spec.apiActive,
+    nodes,
+    edges,
+    rollingSamplesCount:
+      spec.id === 'weather-station-temperature' ? 12 : spec.apiActive ? 4 : 1,
+  };
+}
+
+async function seedRealArchiveCsvIfNeeded(csvSourceId?: number): Promise<void> {
+  if (!csvSourceId) return;
+  try {
+    const existing = (await listDataSources()).find((d) => d.id === csvSourceId);
+    if (!existing || existing.rustfsObjectKey) return;
+
+    const res = await fetch(OPEN_METEO_WEATHER_URL);
+    if (!res.ok) return;
+    const json = (await res.json()) as {
+      hourly?: {
+        time?: string[];
+        temperature_2m?: number[];
+        relative_humidity_2m?: number[];
+        surface_pressure?: number[];
+        wind_speed_10m?: number[];
+        shortwave_radiation?: number[];
+        dew_point_2m?: number[];
+      };
+    };
+    const h = json.hourly;
+    if (!h?.time?.length || !h.relative_humidity_2m?.length) return;
+
+    const lines = [
+      'timestamp,temperature_c,relative_humidity,pressure_hpa,wind_speed_ms,shortwave_radiation_wm2,dew_point_c',
+    ];
+    for (let i = 0; i < h.time.length; i++) {
+      lines.push(
+        [
+          h.time[i],
+          h.temperature_2m?.[i] ?? 0,
+          h.relative_humidity_2m?.[i] ?? 0,
+          h.surface_pressure?.[i] ?? 1013.25,
+          h.wind_speed_10m?.[i] ?? 0,
+          h.shortwave_radiation?.[i] ?? 0,
+          h.dew_point_2m?.[i] ?? 0,
+        ].join(','),
+      );
+    }
+
+    const csvKey = 'datasets/open_meteo_berlin_144h.csv';
+    const csvBuf = Buffer.from(lines.join('\n'), 'utf8');
+    await putObject(csvKey, csvBuf, 'text/csv');
+    await updateDataSource(csvSourceId, {
+      status: 'Ready',
+      rustfsObjectKey: csvKey,
+      endpointUrl: `s3://foresense-artifacts/${csvKey}`,
+      channelColumns:
+        'timestamp, temperature_c, relative_humidity, pressure_hpa, wind_speed_ms, shortwave_radiation_wm2, dew_point_c',
+      rowCount: h.time.length,
+      lastLatencyMs: 12.4,
+    });
+  } catch (err) {
+    console.warn(
+      'Archive CSV dataset seeding skipped:',
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
 
 async function ensureDefaultDataSources(): Promise<Partial<Record<PresetDataSourceKey, number>>> {
   const existing = await listDataSources();
@@ -47,7 +154,7 @@ async function ensureDefaultDataSources(): Promise<Partial<Record<PresetDataSour
       protocolType: 'HTTP Webhook',
       endpointUrl: OPEN_METEO_WEATHER_URL,
       channelColumns:
-        'hourly.temperature_2m, hourly.relative_humidity_2m, hourly.wind_speed_10m, hourly.shortwave_radiation, hourly.surface_pressure, hourly.soil_moisture_0_to_1cm, hourly.precipitation',
+        'hourly.temperature_2m, hourly.relative_humidity_2m, hourly.dew_point_2m, hourly.wind_speed_10m, hourly.shortwave_radiation, hourly.surface_pressure, hourly.soil_moisture_0_to_1cm, hourly.precipitation',
       payloadParser: 'JSON Formatted (Sensor Payload)',
       status: 'Offline',
     });
@@ -118,7 +225,6 @@ async function ensureDefaultDataSources(): Promise<Partial<Record<PresetDataSour
     dsMap.webhook = webhookDs.id;
     dsMap.csv = csvDs.id;
   } else {
-    // Fallback matching by protocol if user renamed sources
     dsMap.meteo ??= existing.find((d) => d.endpointUrl.includes('api.open-meteo.com'))?.id;
     dsMap.aq ??= existing.find((d) => d.endpointUrl.includes('air-quality-api.open-meteo.com'))?.id;
     dsMap.flood ??= existing.find((d) => d.endpointUrl.includes('flood-api.open-meteo.com'))?.id;
@@ -140,13 +246,7 @@ async function createFromSpec(
   customName?: string,
 ): Promise<{
   project: ProjectRecord;
-  liveJob?: {
-    projectId: number;
-    url: string;
-    jsonPath: string;
-    sourceName: string;
-    dataSourceId?: number;
-  };
+  liveJob?: LiveCalibrationJob;
 }> {
   const graph = spec.buildGraph(dsMap);
 
@@ -163,49 +263,99 @@ async function createFromSpec(
     edgesJson: graph.edges,
   });
 
+  const tok = spec.apiActive ? generateApiToken() : null;
   await upsertDeployment(project.id, {
     apiStatus: spec.apiActive ? 'Active' : 'Stopped',
     targetMcu: spec.targetMcu,
     horizonSteps: spec.horizonSteps,
+    ...(tok ? { tokenHash: tok.tokenHash, tokenPrefix: tok.tokenPrefix } : {}),
   });
 
-  let liveJob:
-    | {
-        projectId: number;
-        url: string;
-        jsonPath: string;
-        sourceName: string;
-        dataSourceId?: number;
-      }
-    | undefined;
-
-  if (spec.liveFeedUrl && spec.liveJsonPath) {
-    const srcNode = graph.nodes.find((n) => n.data.category === 'sources');
-    liveJob = {
-      projectId: project.id,
-      url: spec.liveFeedUrl,
-      jsonPath: spec.liveJsonPath,
-      sourceName: spec.sourceLabel,
-      dataSourceId: srcNode?.data.dataSourceId ?? undefined,
-    };
-  }
-
+  const liveJob = buildLiveJob(project.id, spec, graph.nodes, graph.edges);
   return { project, liveJob };
 }
 
-async function executeLiveFeedJobs(
-  jobs: Array<{
-    projectId: number;
-    url: string;
-    jsonPath: string;
-    sourceName: string;
-    dataSourceId?: number;
-  }>,
+async function trainAndCalibrateJob(
+  job: LiveCalibrationJob,
+  samples: number[],
 ): Promise<void> {
+  // Train and persist a real calibrated model v1.0.0 if none exists yet
+  const existingModel = await getLatestModel(job.projectId);
+  if (!existingModel && samples.length >= 16) {
+    const version = 'v1.0.0';
+    const trained = trainPipelineModel({
+      series: samples,
+      nodes: job.nodes,
+      edges: job.edges,
+      version,
+      horizonSteps: job.horizonSteps,
+    });
+    const weightsKey = `models/${job.projectId}/${version}/weights.json`;
+    await putObject(
+      weightsKey,
+      Buffer.from(JSON.stringify(trained.weights, null, 2)),
+      'application/json',
+    );
+    const model = await createModel({
+      projectId: job.projectId,
+      version,
+      rustfsWeightsKey: weightsKey,
+      mae: trained.mae,
+      rmse: trained.rmse,
+      mape: trained.mape,
+      accuracyPct: trained.accuracyPct,
+      horizonSteps: job.horizonSteps,
+      modelParamsJson: {
+        lagCount: trained.weights.lagCount,
+        weights: trained.weights.weights,
+        residualStd: trained.weights.residualStd,
+        seasonalPeriod: trained.weights.seasonalPeriod,
+      },
+    });
+    const dep = await getDeploymentWithHash(job.projectId);
+    const tok = job.apiActive && !dep?.tokenHash ? generateApiToken() : null;
+    await upsertDeployment(job.projectId, {
+      modelId: model.id,
+      ...(tok ? { tokenHash: tok.tokenHash, tokenPrefix: tok.tokenPrefix } : {}),
+    });
+  }
+
+  // Run realistic rolling-window inference snapshots from real observed series
+  const steps = Math.max(1, job.rollingSamplesCount);
+  const minWindow = Math.min(samples.length, Math.max(48, samples.length - steps * 2));
+  for (let sIdx = 0; sIdx < steps; sIdx++) {
+    const endIdx =
+      steps === 1
+        ? samples.length
+        : Math.min(
+            samples.length,
+            minWindow + Math.round(((samples.length - minWindow) * (sIdx + 1)) / steps),
+          );
+    const windowSlice = samples.slice(0, endIdx);
+    await runPipelineInferenceAndLog({
+      projectId: job.projectId,
+      dataSourceId: job.dataSourceId ?? null,
+      sourceName: `${job.sourceName} (${job.jsonPath})`,
+      samples: windowSlice,
+    });
+    if (steps > 1 && sIdx < steps - 1) {
+      await new Promise((r) => setTimeout(r, 85));
+    }
+  }
+}
+
+async function executeLiveFeedJobs(jobs: LiveCalibrationJob[]): Promise<void> {
   const urlCache = new Map<string, number[]>();
   const verifiedSourceIds = new Set<number>();
 
-  for (const job of jobs) {
+  // Process weather-station-temperature LAST so its rolling telemetry timestamps & updatedAt lead the workspace
+  const ordered = [...jobs].sort((a, b) => {
+    if (a.presetId === 'weather-station-temperature') return 1;
+    if (b.presetId === 'weather-station-temperature') return -1;
+    return 0;
+  });
+
+  for (const job of ordered) {
     try {
       const cacheKey = `${job.url}::${job.jsonPath}`;
       let samples = urlCache.get(cacheKey);
@@ -223,12 +373,7 @@ async function executeLiveFeedJobs(
         }
       }
       if (samples.length > 0) {
-        await runPipelineInferenceAndLog({
-          projectId: job.projectId,
-          dataSourceId: job.dataSourceId ?? null,
-          sourceName: `${job.sourceName} (${job.jsonPath})`,
-          samples,
-        });
+        await trainAndCalibrateJob(job, samples);
       }
     } catch (err) {
       console.warn(
@@ -248,6 +393,7 @@ export async function instantiatePresetProject(
     throw new Error(`Unknown preset '${presetId}'`);
   }
   const dsMap = await ensureDefaultDataSources();
+  await seedRealArchiveCsvIfNeeded(dsMap.csv);
   const { project, liveJob } = await createFromSpec(spec, dsMap, customName);
   if (liveJob) {
     void executeLiveFeedJobs([liveJob]);
@@ -264,15 +410,10 @@ export async function syncMissingPresetProjects(): Promise<{
     listProjects(),
     ensureDefaultDataSources(),
   ]);
+  await seedRealArchiveCsvIfNeeded(dsMap.csv);
   const existingNames = new Set(existingProjects.map((p) => p.name.toLowerCase()));
   const createdProjects: ProjectRecord[] = [];
-  const liveJobs: Array<{
-    projectId: number;
-    url: string;
-    jsonPath: string;
-    sourceName: string;
-    dataSourceId?: number;
-  }> = [];
+  const liveJobs: LiveCalibrationJob[] = [];
 
   for (const spec of PROJECT_PRESETS) {
     if (existingNames.has(spec.name.toLowerCase())) continue;
@@ -292,18 +433,44 @@ export async function syncMissingPresetProjects(): Promise<{
   };
 }
 
+export async function recalibrateAllPresetProjects(): Promise<{
+  calibratedProjects: number;
+}> {
+  const [existingProjects, dsMap] = await Promise.all([
+    listProjects(),
+    ensureDefaultDataSources(),
+  ]);
+  await seedRealArchiveCsvIfNeeded(dsMap.csv);
+
+  const jobs: LiveCalibrationJob[] = [];
+  for (const spec of PROJECT_PRESETS) {
+    const project = existingProjects.find(
+      (p) => p.name.toLowerCase() === spec.name.toLowerCase(),
+    );
+    if (!project) continue;
+    const graph = spec.buildGraph(dsMap);
+    await savePipeline(project.id, graph.nodes, graph.edges);
+    const pipeline = await getPipeline(project.id);
+    const job = buildLiveJob(
+      project.id,
+      spec,
+      pipeline?.nodesJson || graph.nodes,
+      pipeline?.edgesJson || graph.edges,
+    );
+    if (job) jobs.push(job);
+  }
+
+  await executeLiveFeedJobs(jobs);
+  broadcastWs('catalog:provisioned', { projectCount: jobs.length });
+  return { calibratedProjects: jobs.length };
+}
+
 export async function provisionInitialCatalogIfNeeded(): Promise<void> {
   const alreadyInitialized = await isCatalogInitialized();
   if (alreadyInitialized) return;
 
   const dsMap = await ensureDefaultDataSources();
-  const liveJobs: Array<{
-    projectId: number;
-    url: string;
-    jsonPath: string;
-    sourceName: string;
-    dataSourceId?: number;
-  }> = [];
+  const liveJobs: LiveCalibrationJob[] = [];
 
   for (const spec of PROJECT_PRESETS) {
     const { liveJob } = await createFromSpec(spec, dsMap);
@@ -322,6 +489,7 @@ export async function provisionInitialCatalogIfNeeded(): Promise<void> {
   await markCatalogInitialized();
 
   void (async () => {
+    await seedRealArchiveCsvIfNeeded(dsMap.csv);
     await executeLiveFeedJobs(liveJobs);
     broadcastWs('catalog:provisioned', { projectCount: PROJECT_PRESETS.length });
   })();

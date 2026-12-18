@@ -7,11 +7,11 @@ import type {
 } from '../types/foresense';
 
 export const OPEN_METEO_WEATHER_URL =
-  'https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation,surface_pressure,soil_moisture_0_to_1cm,precipitation,cloud_cover&past_days=3&forecast_days=1';
+  'https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,wind_speed_10m,shortwave_radiation,surface_pressure,soil_moisture_0_to_1cm,precipitation,cloud_cover&past_days=5&forecast_days=1';
 export const OPEN_METEO_AQ_URL =
-  'https://air-quality-api.open-meteo.com/v1/air-quality?latitude=52.52&longitude=13.41&hourly=pm2_5,pm10,nitrogen_dioxide,ozone&past_days=3&forecast_days=1';
+  'https://air-quality-api.open-meteo.com/v1/air-quality?latitude=52.52&longitude=13.41&hourly=pm2_5,pm10,nitrogen_dioxide,ozone&past_days=5&forecast_days=1';
 export const OPEN_METEO_FLOOD_URL =
-  'https://flood-api.open-meteo.com/v1/flood?latitude=51.51&longitude=-0.13&daily=river_discharge&past_days=30&forecast_days=7';
+  'https://flood-api.open-meteo.com/v1/flood?latitude=51.51&longitude=-0.13&daily=river_discharge&past_days=90&forecast_days=7';
 
 export type PresetDataSourceKey =
   | 'meteo'
@@ -39,6 +39,8 @@ export interface ProjectPresetSpec {
   apiActive?: boolean;
   liveFeedUrl?: string;
   liveJsonPath?: string;
+  calibrationFeedUrl?: string;
+  calibrationJsonPath?: string;
   preferredSourceKey: PresetDataSourceKey;
   buildGraph: (dsIds?: Partial<Record<PresetDataSourceKey, number>>) => {
     nodes: PipelineNode[];
@@ -204,6 +206,8 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     sourceLabel: 'MQTT Broker',
     horizonSteps: 24,
     targetMcu: 'ESP32-S3',
+    calibrationFeedUrl: OPEN_METEO_WEATHER_URL,
+    calibrationJsonPath: 'hourly.surface_pressure',
     preferredSourceKey: 'mqtt',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
@@ -230,12 +234,14 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     category: 'Climate & Weather',
     status: 'Draft',
     samplingRateHz: 1,
-    windowSize: 96,
+    windowSize: 144,
     windowUnit: 'hrs',
     modelSummary: 'Savitzky-Golay + GRU Forecast',
     sourceLabel: 'Modbus TCP',
     horizonSteps: 24,
     targetMcu: 'ESP32-S3',
+    calibrationFeedUrl: OPEN_METEO_WEATHER_URL,
+    calibrationJsonPath: 'hourly.shortwave_radiation',
     preferredSourceKey: 'modbus',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
@@ -304,6 +310,8 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     sourceLabel: 'HTTP Webhook',
     horizonSteps: 24,
     targetMcu: 'ESP32',
+    calibrationFeedUrl: OPEN_METEO_WEATHER_URL,
+    calibrationJsonPath: 'hourly.dew_point_2m',
     preferredSourceKey: 'webhook',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
@@ -439,6 +447,8 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     sourceLabel: 'MQTT Broker',
     horizonSteps: 24,
     targetMcu: 'ESP32-S3',
+    calibrationFeedUrl: OPEN_METEO_AQ_URL,
+    calibrationJsonPath: 'hourly.pm2_5',
     preferredSourceKey: 'mqtt',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
@@ -465,12 +475,14 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     category: 'Agriculture',
     status: 'ESP32-S3 Ready',
     samplingRateHz: 1,
-    windowSize: 96,
+    windowSize: 144,
     windowUnit: 'hrs',
     modelSummary: 'Kalman 1D + EMA + SARIMAX',
     sourceLabel: 'Web Serial',
     horizonSteps: 24,
     targetMcu: 'ESP32',
+    calibrationFeedUrl: OPEN_METEO_WEATHER_URL,
+    calibrationJsonPath: 'hourly.relative_humidity_2m',
     preferredSourceKey: 'serial',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
@@ -539,6 +551,8 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     sourceLabel: 'CSV Dataset',
     horizonSteps: 24,
     targetMcu: 'ESP32',
+    calibrationFeedUrl: OPEN_METEO_WEATHER_URL,
+    calibrationJsonPath: 'hourly.relative_humidity_2m',
     preferredSourceKey: 'csv',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
@@ -604,6 +618,8 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
     sourceLabel: 'MQTT Broker',
     horizonSteps: 24,
     targetMcu: 'ESP32-S3',
+    calibrationFeedUrl: OPEN_METEO_WEATHER_URL,
+    calibrationJsonPath: 'hourly.apparent_temperature',
     preferredSourceKey: 'mqtt',
     buildGraph: (ds = {}) =>
       buildLinearTwoBranch({
