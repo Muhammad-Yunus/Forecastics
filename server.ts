@@ -1372,6 +1372,18 @@ async function startServer() {
     clearInterval(heartbeatInterval);
   });
 
+  httpServer.on('error', (err) => {
+    console.error('HTTP server failed to start:', err);
+    recordTrace({
+      level: 'ERROR',
+      component: 'system',
+      errorCode: 'SERVER_LISTEN_ERROR',
+      message: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : undefined,
+    });
+    process.exit(1);
+  });
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Forecastics Studio running on http://0.0.0.0:${PORT} (DB: ${repoMode})`);
     recordTrace({
@@ -1412,4 +1424,7 @@ async function startServer() {
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});
