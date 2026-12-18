@@ -379,7 +379,7 @@ function runProphetFourier(
   return { forecast, upper, lower, residuals };
 }
 
-// 3 & 4. Gated Recurrent Network (LSTM & GRU trained via gradient descent epochs)
+// 3 & 4. Gated Recurrent Network (LSTM & GRU state trajectories + Ridge readout)
 function runGatedRecurrentModel(
   series: number[],
   horizonSteps: number,
@@ -388,20 +388,17 @@ function runGatedRecurrentModel(
 ): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
   const { mean, std } = meanAndStd(series);
   const norm = series.map((v) => (v - mean) / std);
-  const seqLen = Math.max(3, Math.min(10, Math.floor(norm.length / 4)));
+  const seqLen = Math.max(3, Math.min(12, Math.floor(norm.length / 4)));
   const hiddenSize = 4;
 
   const Wx = Array.from({ length: hiddenSize }, (_, r) =>
-    Array.from({ length: 3 }, (__, c) => 0.25 * Math.cos((r + 1) * (c + 1) * 0.7)),
+    Array.from({ length: 3 }, (__, c) => 0.35 * Math.cos((r + 1) * (c + 1) * 0.7)),
   );
   const Wh = Array.from({ length: hiddenSize }, (_, r) =>
-    Array.from({ length: hiddenSize }, (__, c) => (r === c ? 0.45 : 0.1 * Math.sin(r + c + 1))),
+    Array.from({ length: hiddenSize }, (__, c) => (r === c ? 0.5 : 0.12 * Math.sin(r + c + 1))),
   );
-  const Wout = new Array<number>(hiddenSize).fill(0.15);
-  let wSkip = 0.85;
-  let bout = 0;
 
-  const forwardWindow = (seq: number[], baseT: number) => {
+  const encodeWindow = (seq: number[], baseT: number): number[] => {
     let h = new Array<number>(hiddenSize).fill(0);
     let c = new Array<number>(hiddenSize).fill(0);
     for (let s = 0; s < seq.length; s++) {
@@ -433,42 +430,43 @@ function runGatedRecurrentModel(
       c = nextC;
     }
     const lastVal = seq[seq.length - 1] ?? 0;
-    const pred = h.reduce((acc, hi, i) => acc + hi * Wout[i], bout + wSkip * lastVal);
-    return { pred, h, lastVal };
+    const prevVal = seq[seq.length - 2] ?? lastVal;
+    const prev2Val = seq[seq.length - 3] ?? prevVal;
+    const delta1 = lastVal - prevVal;
+    const delta2 = prevVal - prev2Val;
+    return [1, delta1, delta2, ...h];
   };
 
-  const lr = 0.03;
-  for (let ep = 0; ep < 30; ep++) {
-    for (let t = seqLen; t < norm.length; t++) {
-      const seq = norm.slice(t - seqLen, t);
-      const { pred, h, lastVal } = forwardWindow(seq, t - seqLen);
-      const err = pred - norm[t];
-      bout -= lr * err;
-      wSkip = Math.max(0.2, Math.min(1.05, wSkip - lr * 0.5 * err * lastVal));
-      for (let i = 0; i < hiddenSize; i++) {
-        Wout[i] -= lr * err * h[i];
-        Wx[i][0] -= lr * 0.2 * err * Wout[i] * lastVal;
-      }
-    }
+  const X: number[][] = [];
+  const yDelta: number[] = [];
+  for (let t = seqLen; t < norm.length; t++) {
+    X.push(encodeWindow(norm.slice(t - seqLen, t), t - seqLen));
+    yDelta.push(norm[t] - norm[t - 1]);
   }
 
-  const residuals: number[] = [];
-  for (let t = seqLen; t < norm.length; t++) {
-    const { pred } = forwardWindow(norm.slice(t - seqLen, t), t - seqLen);
-    residuals.push((norm[t] - pred) * std);
-  }
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
+  const Wout =
+    X.length >= hiddenSize + 4
+      ? solveRidge(X, yDelta, 1.4)
+      : [0, 0.25, 0.05, ...new Array<number>(hiddenSize).fill(0.02)];
+
+  const predictDelta = (feat: number[]): number =>
+    Math.max(-0.45, Math.min(0.45, feat.reduce((acc, x, j) => acc + x * (Wout[j] || 0), 0)));
+
+  const residuals = X.map((row, i) => (yDelta[i] - predictDelta(row)) * std);
+  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.14);
 
   const buf = [...norm];
   const forecast: number[] = [];
   const upper: number[] = [];
   const lower: number[] = [];
   for (let hIdx = 0; hIdx < horizonSteps; hIdx++) {
-    const { pred } = forwardWindow(buf.slice(-seqLen), norm.length + hIdx - seqLen);
-    const clamped = Math.max(-4.5, Math.min(4.5, pred));
-    buf.push(clamped);
-    const val = clamped * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.08 * hIdx);
+    const feat = encodeWindow(buf.slice(-seqLen), norm.length + hIdx - seqLen);
+    const prevNorm = buf[buf.length - 1] ?? 0;
+    const damping = Math.exp(-0.04 * hIdx);
+    const pred = Math.max(-4.5, Math.min(4.5, prevNorm + damping * predictDelta(feat)));
+    buf.push(pred);
+    const val = pred * std + mean;
+    const margin = 1.96 * sigmaE * Math.sqrt(1 + hIdx);
     forecast.push(Number(val.toFixed(4)));
     upper.push(Number((val + margin).toFixed(4)));
     lower.push(Number((val - margin).toFixed(4)));
@@ -1134,17 +1132,23 @@ function computeModifiedZAndCusum(
     const curCusum = Math.max(sPos, sNeg);
     if (curCusum > cusumMax) cusumMax = curCusum;
 
-    if (modZ > zThreshold || curCusum > cusumH) {
+    const isMad = modZ > zThreshold;
+    const isCusum = curCusum > cusumH;
+    if (isMad || isCusum) {
       anomalies.push({
         index: i,
         value: series[i],
         score: Number(Math.max(modZ, curCusum).toFixed(2)),
-        detector: modZ > zThreshold ? 'Modified Z-Score (MAD)' : 'Two-Sided CUSUM',
-        reason:
-          modZ > zThreshold
-            ? `|M_i| = ${modZ.toFixed(2)} > ${zThreshold} (MAD=${mad.toFixed(3)})`
-            : `CUSUM S = ${curCusum.toFixed(2)} > h=${cusumH}`,
+        detector: isMad ? 'Modified Z-Score (MAD)' : 'Two-Sided CUSUM',
+        reason: isMad
+          ? `|M_i| = ${modZ.toFixed(2)} > ${zThreshold} (MAD=${mad.toFixed(3)})`
+          : `CUSUM S = ${curCusum.toFixed(2)} > h=${cusumH}`,
       });
+      // Reset Two-Sided CUSUM accumulators after signaling a level shift (Page's FIR reset)
+      if (isCusum) {
+        sPos = 0;
+        sNeg = 0;
+      }
     }
   }
   return {
@@ -1221,6 +1225,10 @@ function computePageHinkley(
         detector: 'Page-Hinkley Drift',
         reason: `PH stat ${(phStat / std).toFixed(2)}σ > λ=${thresholdLambda}`,
       });
+      mPos = 0;
+      mMin = 0;
+      mNeg = 0;
+      mMax = 0;
     }
   }
   return { anomalies, maxStatistic: Number(maxStat.toFixed(2)) };
@@ -1847,6 +1855,20 @@ function mergeParentPackets(packets: NodeExecutionPacket[]): NodeExecutionPacket
   const withBounds =
     connected.find((p) => p.upper.length > 0 && p.lower.length > 0) || primary;
 
+  // Respect the narrowest window length across connected upstream preprocessing branches
+  const nonEmptyLengths = connected.map((p) => p.series.length).filter((len) => len > 0);
+  const minEffectiveLen = nonEmptyLengths.length > 0 ? Math.min(...nonEmptyLengths) : 0;
+  const baseSeries =
+    richestTransform.series.length > 0 ? richestTransform.series : primary.series;
+  const mergedSeries =
+    minEffectiveLen > 0 && baseSeries.length > minEffectiveLen
+      ? baseSeries.slice(-minEffectiveLen)
+      : baseSeries;
+  const mergedRaw =
+    minEffectiveLen > 0 && primary.rawSeries.length > minEffectiveLen
+      ? primary.rawSeries.slice(-minEffectiveLen)
+      : primary.rawSeries;
+
   const mergedAnomalies = connected.flatMap((p) => p.anomalies);
   const dedupAnomalies = Array.from(
     new Map(mergedAnomalies.map((a) => [`${a.index}:${a.detector}`, a])).values(),
@@ -1869,8 +1891,8 @@ function mergeParentPackets(packets: NodeExecutionPacket[]): NodeExecutionPacket
 
   return {
     connected: true,
-    rawSeries: primary.rawSeries,
-    series: richestTransform.series.length > 0 ? richestTransform.series : primary.series,
+    rawSeries: mergedRaw,
+    series: mergedSeries,
     seasonalPeriod: richestTransform.seasonalPeriod,
     transforms: richestTransform.transforms,
     forecast: withForecast.forecast,
@@ -2147,7 +2169,7 @@ export function executePipelineGraph(params: {
 
         const confLevel = Math.min(0.99, Math.max(0.8, Number(blockParams['confidenceLevel'] || 0.95)));
         const zCrit = confLevel >= 0.99 ? 2.576 : confLevel >= 0.95 ? 1.96 : 1.645;
-        const resStd = Math.max(meanAndStd(predTransformed.residuals).std, meanAndStd(base).std * 0.04);
+        const resStd = Math.max(meanAndStd(predTransformed.residuals).std, meanAndStd(base).std * 0.14);
         const fcPhys =
           merged.forecast.length > 0
             ? merged.forecast
@@ -2160,10 +2182,10 @@ export function executePipelineGraph(params: {
           if (tr.kind === 'robust_iqr') scaleFactor *= tr.iqr;
         }
         const upperPhys = fcPhys.map((v, h) =>
-          Number((v + zCrit * resStd * scaleFactor * Math.sqrt(1 + 0.08 * h)).toFixed(4)),
+          Number((v + zCrit * resStd * scaleFactor * Math.sqrt(1 + h)).toFixed(4)),
         );
         const lowerPhys = fcPhys.map((v, h) =>
-          Number((v - zCrit * resStd * scaleFactor * Math.sqrt(1 + 0.08 * h)).toFixed(4)),
+          Number((v - zCrit * resStd * scaleFactor * Math.sqrt(1 + h)).toFixed(4)),
         );
 
         const outPkt: NodeExecutionPacket = {
@@ -2310,14 +2332,21 @@ export function executePipelineGraph(params: {
       if (blockType === 'residual_drift_monitor') {
         const targetSeries = merged.residuals.length >= 6 ? merged.residuals : merged.series;
         const zThresh = Number(blockParams['zThreshold'] || 3.5);
-        const cusumK = Number(blockParams['cusumK'] || 0.5);
-        const cusumH = Number(blockParams['cusumH'] || 4.5);
+        const cusumK = Number(blockParams['cusumK'] || 0.75);
+        const cusumH = Number(blockParams['cusumH'] || 5.0);
         const det = computeModifiedZAndCusum(targetSeries, zThresh, cusumK, cusumH);
-        const offset = Math.max(0, merged.rawSeries.length - targetSeries.length);
+
+        const localOffset = Math.max(0, merged.rawSeries.length - targetSeries.length);
+        const globalOffset = Math.max(0, finalRaw.length - targetSeries.length);
+        const localAnomalies = det.anomalies.map((a) => ({
+          ...a,
+          index: a.index + localOffset,
+          value: merged.rawSeries[a.index + localOffset] ?? a.value,
+        }));
         const mappedAnomalies = det.anomalies.map((a) => ({
           ...a,
-          index: a.index + offset,
-          value: merged.rawSeries[a.index + offset] ?? a.value,
+          index: a.index + globalOffset,
+          value: finalRaw[a.index + globalOffset] ?? a.value,
         }));
         cusumMax = Math.max(cusumMax, det.cusumMax);
         maxModifiedZ = Math.max(maxModifiedZ, det.maxModifiedZ);
@@ -2333,7 +2362,7 @@ export function executePipelineGraph(params: {
         });
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-36),
-          anomalyIndices: mappedAnomalies
+          anomalyIndices: localAnomalies
             .map((a) => a.index - Math.max(0, merged.rawSeries.length - 36))
             .filter((idx) => idx >= 0),
           statusText:
@@ -2345,13 +2374,19 @@ export function executePipelineGraph(params: {
         const lambda = Math.min(0.9, Math.max(0.05, Number(blockParams['lambda'] || 0.25)));
         const L = Number(blockParams['sigmaLimit'] || 2.8);
         const det = computeEwmaControlChart(merged.rawSeries, lambda, L);
+        const globalOffset = Math.max(0, finalRaw.length - merged.rawSeries.length);
+        const mappedAnomalies = det.anomalies.map((a) => ({
+          ...a,
+          index: a.index + globalOffset,
+          value: finalRaw[a.index + globalOffset] ?? a.value,
+        }));
         ewmaAlerts += det.ewmaAlerts;
-        allAnomalies = [...allAnomalies, ...det.anomalies];
+        allAnomalies = [...allAnomalies, ...mappedAnomalies];
         detectorNotes.push(`EWMA (λ=${lambda}, L=${L})`);
 
         nodePackets.set(node.id, {
           ...merged,
-          anomalies: [...merged.anomalies, ...det.anomalies],
+          anomalies: [...merged.anomalies, ...mappedAnomalies],
           ewmaAlerts: det.ewmaAlerts,
           detectorNotes: [...merged.detectorNotes, 'EWMA'],
         });
@@ -2366,11 +2401,17 @@ export function executePipelineGraph(params: {
         const delta = Number(blockParams['delta'] ?? 0.05);
         const lambda = Number(blockParams['thresholdLambda'] ?? 4.0);
         const det = computePageHinkley(merged.rawSeries, delta, lambda);
-        allAnomalies = [...allAnomalies, ...det.anomalies];
+        const globalOffset = Math.max(0, finalRaw.length - merged.rawSeries.length);
+        const mappedAnomalies = det.anomalies.map((a) => ({
+          ...a,
+          index: a.index + globalOffset,
+          value: finalRaw[a.index + globalOffset] ?? a.value,
+        }));
+        allAnomalies = [...allAnomalies, ...mappedAnomalies];
         detectorNotes.push(`Page-Hinkley (max ${det.maxStatistic}σ)`);
         nodePackets.set(node.id, {
           ...merged,
-          anomalies: [...merged.anomalies, ...det.anomalies],
+          anomalies: [...merged.anomalies, ...mappedAnomalies],
         });
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-36),
@@ -2386,12 +2427,18 @@ export function executePipelineGraph(params: {
         const win = Number(blockParams['window'] || 12);
         const zLim = Number(blockParams['zLimit'] || 2.8);
         const det = computeRollingZScore(merged.rawSeries, win, zLim);
+        const globalOffset = Math.max(0, finalRaw.length - merged.rawSeries.length);
+        const mappedAnomalies = det.anomalies.map((a) => ({
+          ...a,
+          index: a.index + globalOffset,
+          value: finalRaw[a.index + globalOffset] ?? a.value,
+        }));
         maxModifiedZ = Math.max(maxModifiedZ, det.maxZ);
-        allAnomalies = [...allAnomalies, ...det.anomalies];
+        allAnomalies = [...allAnomalies, ...mappedAnomalies];
         detectorNotes.push(`Rolling Z-Score (w=${win}, max ${det.maxZ})`);
         nodePackets.set(node.id, {
           ...merged,
-          anomalies: [...merged.anomalies, ...det.anomalies],
+          anomalies: [...merged.anomalies, ...mappedAnomalies],
         });
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-36),
@@ -2404,11 +2451,17 @@ export function executePipelineGraph(params: {
       } else if (blockType === 'iqr_tukey_fence') {
         const k = Number(blockParams['kFactor'] || 1.5);
         const det = computeTukeyIqrFence(merged.rawSeries, k);
-        allAnomalies = [...allAnomalies, ...det.anomalies];
+        const globalOffset = Math.max(0, finalRaw.length - merged.rawSeries.length);
+        const mappedAnomalies = det.anomalies.map((a) => ({
+          ...a,
+          index: a.index + globalOffset,
+          value: finalRaw[a.index + globalOffset] ?? a.value,
+        }));
+        allAnomalies = [...allAnomalies, ...mappedAnomalies];
         detectorNotes.push(`Tukey IQR (${k}x, IQR=${det.iqr})`);
         nodePackets.set(node.id, {
           ...merged,
-          anomalies: [...merged.anomalies, ...det.anomalies],
+          anomalies: [...merged.anomalies, ...mappedAnomalies],
         });
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-36),
@@ -2423,13 +2476,19 @@ export function executePipelineGraph(params: {
         const maxVal = Number(blockParams['maxValue'] ?? 100);
         const maxDelta = Number(blockParams['maxSlewRate'] ?? 15);
         const det = computeThresholdBreaches(merged.rawSeries, minVal, maxVal, maxDelta);
+        const globalOffset = Math.max(0, finalRaw.length - merged.rawSeries.length);
+        const mappedAnomalies = det.anomalies.map((a) => ({
+          ...a,
+          index: a.index + globalOffset,
+          value: finalRaw[a.index + globalOffset] ?? a.value,
+        }));
         thresholdBreaches += det.breaches;
-        allAnomalies = [...allAnomalies, ...det.anomalies];
+        allAnomalies = [...allAnomalies, ...mappedAnomalies];
         detectorNotes.push(`Bounds [${minVal}, ${maxVal}] & |Δy|≤${maxDelta}`);
 
         nodePackets.set(node.id, {
           ...merged,
-          anomalies: [...merged.anomalies, ...det.anomalies],
+          anomalies: [...merged.anomalies, ...mappedAnomalies],
           thresholdBreaches: det.breaches,
         });
         nodeWaveforms[node.id] = {
@@ -2446,7 +2505,7 @@ export function executePipelineGraph(params: {
           absRes.length > 0
             ? quantileSorted(absRes, 1 - alpha)
             : meanAndStd(merged.rawSeries).std * 1.96;
-        const fc = merged.forecast.length ? merged.forecast : finalForecast;
+        const fc = merged.forecast;
         const up = fc.map((v, h) => Number((v + qWidth * Math.sqrt(1 + 0.05 * h)).toFixed(4)));
         const lo = fc.map((v, h) => Number((v - qWidth * Math.sqrt(1 + 0.05 * h)).toFixed(4)));
         if (fc.length) {
@@ -2460,15 +2519,15 @@ export function executePipelineGraph(params: {
           forecastOverlay: fc.slice(0, 14),
           upperBound: up.slice(0, 14),
           lowerBound: lo.slice(0, 14),
-          statusText: `±${qWidth.toFixed(2)} (${Math.round((1 - alpha) * 100)}% CI)`,
+          statusText: fc.length ? `±${qWidth.toFixed(2)} (${Math.round((1 - alpha) * 100)}% CI)` : 'Awaiting forecast',
         };
       } else if (blockType === 'horizon_clipper') {
         const minOut = Number(blockParams['minOutput'] ?? -50);
         const maxOut = Number(blockParams['maxOutput'] ?? 500);
         const clamp = (v: number) => Number(Math.max(minOut, Math.min(maxOut, v)).toFixed(4));
-        const fc = (merged.forecast.length ? merged.forecast : finalForecast).map(clamp);
-        const up = (merged.upper.length ? merged.upper : finalUpper).map(clamp);
-        const lo = (merged.lower.length ? merged.lower : finalLower).map(clamp);
+        const fc = merged.forecast.map(clamp);
+        const up = merged.upper.map(clamp);
+        const lo = merged.lower.map(clamp);
         if (fc.length) {
           finalForecast = fc;
           finalUpper = up;
@@ -2480,18 +2539,18 @@ export function executePipelineGraph(params: {
           forecastOverlay: fc.slice(0, 14),
           upperBound: up.slice(0, 14),
           lowerBound: lo.slice(0, 14),
-          statusText: `Clamped [${minOut}, ${maxOut}]`,
+          statusText: fc.length ? `Clamped [${minOut}, ${maxOut}]` : 'Awaiting forecast',
         };
       } else if (blockType === 'forecast_smoother') {
         const alpha = Math.min(0.99, Math.max(0.1, Number(blockParams['alpha'] || 0.65)));
-        const rawFc = merged.forecast.length ? merged.forecast : finalForecast;
+        const rawFc = merged.forecast;
         let prev = merged.rawSeries[merged.rawSeries.length - 1] ?? rawFc[0] ?? 0;
         const fc = rawFc.map((v) => {
           prev = alpha * v + (1 - alpha) * prev;
           return Number(prev.toFixed(4));
         });
-        const up = merged.upper.length ? merged.upper : finalUpper;
-        const lo = merged.lower.length ? merged.lower : finalLower;
+        const up = merged.upper;
+        const lo = merged.lower;
         if (fc.length) finalForecast = fc;
         nodePackets.set(node.id, { ...merged, forecast: fc, upper: up, lower: lo });
         nodeWaveforms[node.id] = {
@@ -2499,14 +2558,16 @@ export function executePipelineGraph(params: {
           forecastOverlay: fc.slice(0, 14),
           upperBound: up.slice(0, 14),
           lowerBound: lo.slice(0, 14),
-          statusText: `Smoothed EMA (α=${alpha})`,
+          statusText: fc.length ? `Smoothed EMA (α=${alpha})` : 'Awaiting forecast',
         };
       } else if (blockType === 'peak_trough_analyzer') {
-        const fc = merged.forecast.length ? merged.forecast : finalForecast;
+        const fc = merged.forecast;
         const maxFc = fc.length ? Math.max(...fc) : 0;
         const minFc = fc.length ? Math.min(...fc) : 0;
         const swing = maxFc - minFc;
-        detectorNotes.push(`Horizon Swing: ${swing.toFixed(2)} [${minFc.toFixed(1)}..${maxFc.toFixed(1)}]`);
+        if (fc.length) {
+          detectorNotes.push(`Horizon Swing: ${swing.toFixed(2)} [${minFc.toFixed(1)}..${maxFc.toFixed(1)}]`);
+        }
         nodePackets.set(node.id, merged);
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-20),
@@ -2524,15 +2585,20 @@ export function executePipelineGraph(params: {
         nodePackets.set(node.id, merged);
         nodeWaveforms[node.id] = {
           waveform: raw.slice(-20),
-          forecastOverlay: (merged.forecast.length ? merged.forecast : finalForecast).slice(0, 14),
-          statusText: `R²=${r2.toFixed(2)} | Bias=${bias.toFixed(2)}`,
+          forecastOverlay: merged.forecast.slice(0, 14),
+          statusText: merged.forecast.length ? `R²=${r2.toFixed(2)} | Bias=${bias.toFixed(2)}` : 'Awaiting forecast',
         };
       } else {
-        // Live Forecast Scope
+        // Live Forecast Scope: strictly visualize upstream DAG edges (never bypass disconnected edges)
         nodePackets.set(node.id, merged);
-        const fc = merged.forecast.length ? merged.forecast : finalForecast;
-        const up = merged.upper.length ? merged.upper : finalUpper;
-        const lo = merged.lower.length ? merged.lower : finalLower;
+        const fc = merged.forecast;
+        const up = merged.upper;
+        const lo = merged.lower;
+        if (fc.length > 0) {
+          finalForecast = fc;
+          finalUpper = up;
+          finalLower = lo;
+        }
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-20),
           forecastOverlay: fc.slice(0, 14),
@@ -2542,7 +2608,7 @@ export function executePipelineGraph(params: {
             ? allAnomalies.length > 0
               ? `Forecast + ${allAnomalies.length} Alert(s)`
               : 'Normal Forecast'
-            : 'Connected (No model)',
+            : 'Connect Forecast model upstream',
         };
       }
     }

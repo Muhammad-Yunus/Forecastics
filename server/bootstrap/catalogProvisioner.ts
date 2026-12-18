@@ -337,6 +337,7 @@ async function trainAndCalibrateJob(
       dataSourceId: job.dataSourceId ?? null,
       sourceName: `${job.sourceName} (${job.jsonPath})`,
       samples: windowSlice,
+      replaceBuffer: true,
     });
     if (steps > 1 && sIdx < steps - 1) {
       await new Promise((r) => setTimeout(r, 85));

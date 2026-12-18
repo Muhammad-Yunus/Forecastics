@@ -146,9 +146,31 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
 
   const onConnect = useCallback(
     (connection: Connection) => {
+      if (!connection.source || !connection.target) return;
+      if (connection.source === connection.target) {
+        setStatusMessage('Blocked self-loop: pipeline graph must remain a DAG.');
+        return;
+      }
+      // Check if connection.source is reachable from connection.target via existing edges (cycle check)
+      const visited = new Set<string>([connection.target]);
+      const queue: string[] = [connection.target];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (cur === connection.source) {
+          setStatusMessage('Blocked cyclic edge: pipelines must remain a directed acyclic graph (DAG).');
+          return;
+        }
+        for (const e of edges) {
+          if (e.source === cur && !visited.has(e.target)) {
+            visited.add(e.target);
+            queue.push(e.target);
+          }
+        }
+      }
+      setStatusMessage('');
       setEdges((eds) => addEdge({ ...connection, animated: streaming }, eds));
     },
-    [setEdges, streaming],
+    [edges, setEdges, streaming],
   );
 
   const addBlockAtPosition = useCallback(
@@ -483,11 +505,12 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
 
     hist.forEach((v, i) => {
       const anom = anomalyMap.get(i);
+      const lag = hist.length - 1 - i;
       rows.push({
-        step: `-${hist.length - 1 - i}`,
+        step: lag === 0 ? '0' : `-${lag}`,
         historical: v,
         ...(anom ? { anomalyValue: v, anomalyReason: `${anom.detector}: ${anom.reason}` } : {}),
-        ...(i === hist.length - 1 && fc.length > 0 ? { forecast: v, ciBand: [v, v] } : {}),
+        ...(lag === 0 && fc.length > 0 ? { forecast: v, ciBand: [v, v] } : {}),
       });
     });
 
@@ -1002,6 +1025,7 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
                             stroke="none"
                             fill="#16A34A"
                             fillOpacity={0.15}
+                            isAnimationActive={false}
                           />
                           <Line
                             type="monotone"
@@ -1009,6 +1033,7 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
                             stroke="#C85247"
                             strokeWidth={1.8}
                             dot={false}
+                            isAnimationActive={false}
                           />
                           <Line
                             type="monotone"
@@ -1017,6 +1042,7 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
                             strokeWidth={1.8}
                             strokeDasharray="4 3"
                             dot={false}
+                            isAnimationActive={false}
                           />
                           <Line
                             type="monotone"

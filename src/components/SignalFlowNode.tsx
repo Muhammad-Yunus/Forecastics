@@ -125,7 +125,7 @@ const InlineNodeSparkline: React.FC<{
 export const SignalFlowNode: React.FC<NodeProps> = ({ data, selected }) => {
   const nodeData = data as unknown as PipelineNodeData;
   const showTarget = nodeData.category !== 'sources';
-  const showSource = nodeData.category !== 'postprocessing';
+  const showSource = nodeData.blockType !== 'live_forecast_scope';
   const statusText = nodeData.statusText || '';
   const isUnconnected = /unconnected/i.test(statusText);
   const isAlert =

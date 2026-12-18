@@ -163,28 +163,28 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
           dataSourceId: ds.meteo,
           params: { url: OPEN_METEO_WEATHER_URL, jsonPath: 'hourly.temperature_2m' },
         }),
-        buildNode('n2', 'sliding_window', 300, 60, {
+        buildNode('n2', 'sliding_window', 290, 150, {
           params: { windowSize: 96, hopSize: 12 },
         }),
-        buildNode('n3', 'seasonal_detrend', 300, 240, {
+        buildNode('n3', 'seasonal_detrend', 540, 150, {
           params: { period: 24 },
         }),
-        buildNode('n4', 'lstm_forecast', 560, 60, {
+        buildNode('n4', 'lstm_forecast', 790, 150, {
           params: { horizonSteps: 24 },
         }),
-        buildNode('n5', 'confidence_estimator', 560, 240, {
+        buildNode('n5', 'confidence_estimator', 1050, 60, {
           params: { confidenceLevel: 0.95 },
         }),
-        buildNode('n6', 'live_forecast_scope', 830, 60),
-        buildNode('n7', 'residual_drift_monitor', 830, 240),
+        buildNode('n6', 'live_forecast_scope', 1310, 60),
+        buildNode('n7', 'residual_drift_monitor', 1050, 240, {
+          params: { zThreshold: 3.5, cusumK: 0.75, cusumH: 5.0 },
+        }),
       ],
       edges: [
         link('n1', 'n2'),
-        link('n1', 'n3'),
-        link('n2', 'n4'),
+        link('n2', 'n3'),
         link('n3', 'n4'),
-        link('n3', 'n5'),
-        link('n4', 'n6'),
+        link('n4', 'n5'),
         link('n5', 'n6'),
         link('n4', 'n7'),
       ],
@@ -671,8 +671,8 @@ export const PROJECT_PRESETS: ProjectPresetSpec[] = [
         buildNode('n4', 'lstm_forecast', 530, 160, { params: { horizonSteps: 24 } }),
         buildNode('n5', 'holt_winters_ets', 530, 290, { params: { horizonSteps: 24 } }),
         buildNode('n6', 'ensemble_blender', 790, 160, { params: { horizonSteps: 24 } }),
-        buildNode('n7', 'conformal_interval_calibrator', 1050, 70),
-        buildNode('n8', 'live_forecast_scope', 1050, 250),
+        buildNode('n7', 'conformal_interval_calibrator', 1050, 160),
+        buildNode('n8', 'live_forecast_scope', 1310, 160),
       ],
       edges: [
         link('n1', 'n2'),

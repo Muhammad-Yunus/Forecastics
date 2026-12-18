@@ -195,15 +195,15 @@ async function resolveSeriesForProject(
   projectId: number,
   suppliedSeries?: number[],
   dataSourceId?: number | null,
-): Promise<{ series: number[]; sourceLabel: string }> {
+): Promise<{ series: number[]; sourceLabel: string; isFullSnapshot: boolean }> {
   if (suppliedSeries && suppliedSeries.length > 0) {
     const clean = suppliedSeries.map(Number).filter((n) => Number.isFinite(n));
-    return { series: clean, sourceLabel: 'API Payload' };
+    return { series: clean, sourceLabel: 'API Payload', isFullSnapshot: clean.length >= 12 };
   }
 
   const buffered = getProjectBuffer(projectId);
   if (buffered.length >= 6) {
-    return { series: buffered, sourceLabel: 'Live Stream Buffer' };
+    return { series: buffered, sourceLabel: 'Live Stream Buffer', isFullSnapshot: true };
   }
 
   const pipeline = await getPipeline(projectId);
@@ -222,6 +222,7 @@ async function resolveSeriesForProject(
           return {
             series: parsed.values,
             sourceLabel: `${raw.record.name} (${parsed.selectedColumn})`,
+            isFullSnapshot: true,
           };
         }
       }
@@ -231,7 +232,11 @@ async function resolveSeriesForProject(
       const nums = await fetchHttpJsonSeries(raw.record.endpointUrl, jsonPath || undefined);
       if (nums.length > 0) {
         setProjectBuffer(projectId, nums);
-        return { series: nums, sourceLabel: jsonPath ? `${raw.record.name} (${jsonPath})` : raw.record.name };
+        return {
+          series: nums,
+          sourceLabel: jsonPath ? `${raw.record.name} (${jsonPath})` : raw.record.name,
+          isFullSnapshot: true,
+        };
       }
     }
   }
@@ -248,11 +253,11 @@ async function resolveSeriesForProject(
     const nums = await fetchHttpJsonSeries(url, jsonPath || undefined);
     if (nums.length > 0) {
       setProjectBuffer(projectId, nums);
-      return { series: nums, sourceLabel: httpNode.data.label };
+      return { series: nums, sourceLabel: httpNode.data.label, isFullSnapshot: true };
     }
   }
 
-  return { series: buffered, sourceLabel: 'Unconfigured' };
+  return { series: buffered, sourceLabel: 'Unconfigured', isFullSnapshot: false };
 }
 
 async function loadModelWeights(projectId: number): Promise<TrainedModelWeights | null> {
@@ -575,13 +580,30 @@ async function startServer() {
         getLatestModel(id),
         getDeployment(id),
       ]);
+      let latestExecution = getLatestExecution(id);
+      if (!latestExecution) {
+        try {
+          const resolved = await resolveSeriesForProject(id);
+          if (resolved.series.length >= 6) {
+            latestExecution = await runPipelineInferenceAndLog({
+              projectId: id,
+              sourceName: resolved.sourceLabel,
+              samples: resolved.series,
+              replaceBuffer: resolved.isFullSnapshot,
+              persistLog: false,
+            });
+          }
+        } catch {
+          // non-blocking when external source is offline
+        }
+      }
       res.json({
         project,
         pipeline,
         model,
         deployment,
         streaming: isProjectStreaming(id),
-        latestExecution: getLatestExecution(id),
+        latestExecution,
       });
     }),
   );
@@ -703,6 +725,7 @@ async function startServer() {
         dataSourceId,
         sourceName: resolved.sourceLabel,
         samples: resolved.series,
+        replaceBuffer: resolved.isFullSnapshot,
       });
       res.json({ streaming: isProjectStreaming(id), execution });
     }),

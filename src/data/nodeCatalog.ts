@@ -546,20 +546,20 @@ export function createStarterForecastGraph(): {
     {
       id: 'node_win_2',
       type: 'signalNode',
-      position: { x: 300, y: 55 },
+      position: { x: 290, y: 150 },
       data: {
-        label: 'Sliding Window (168)',
-        subtitle: 'Size: 168 | Hop: 24',
+        label: 'Sliding Window (96)',
+        subtitle: 'Size: 96 | Hop: 12',
         blockType: 'sliding_window',
         category: 'preprocessing',
         badge: 'PCU',
-        params: { windowSize: 168, hopSize: 24 },
+        params: { windowSize: 96, hopSize: 12 },
       },
     },
     {
       id: 'node_detrend_3',
       type: 'signalNode',
-      position: { x: 300, y: 245 },
+      position: { x: 540, y: 150 },
       data: {
         label: 'Seasonal Detrend',
         subtitle: '24h Rolling Profile',
@@ -572,7 +572,7 @@ export function createStarterForecastGraph(): {
     {
       id: 'node_lstm_4',
       type: 'signalNode',
-      position: { x: 575, y: 55 },
+      position: { x: 790, y: 150 },
       data: {
         label: 'LSTM Forecast',
         subtitle: 'Gated Recurrent LSTM Cell',
@@ -585,7 +585,7 @@ export function createStarterForecastGraph(): {
     {
       id: 'node_ci_5',
       type: 'signalNode',
-      position: { x: 575, y: 245 },
+      position: { x: 1050, y: 60 },
       data: {
         label: 'Confidence Estimator',
         subtitle: 'Conformal / Residual 95% CI',
@@ -596,38 +596,36 @@ export function createStarterForecastGraph(): {
       },
     },
     {
+      id: 'node_scope_7',
+      type: 'signalNode',
+      position: { x: 1310, y: 60 },
+      data: {
+        label: 'Live Forecast Scope',
+        subtitle: 'Forecast & 95% CI Envelope',
+        blockType: 'live_forecast_scope',
+        category: 'postprocessing',
+        params: { showCi: true },
+      },
+    },
+    {
       id: 'node_anom_6',
       type: 'signalNode',
-      position: { x: 850, y: 245 },
+      position: { x: 1050, y: 240 },
       data: {
         label: 'Drift & MAD Z-Score Monitor',
         subtitle: 'Modified Z (MAD) + CUSUM',
         blockType: 'residual_drift_monitor',
         category: 'postprocessing',
-        params: { zThreshold: 3.5, cusumK: 0.5, cusumH: 4.5 },
-      },
-    },
-    {
-      id: 'node_scope_7',
-      type: 'signalNode',
-      position: { x: 850, y: 55 },
-      data: {
-        label: 'Live Forecast Scope',
-        subtitle: 'Multi-Input Forecast & CI View',
-        blockType: 'live_forecast_scope',
-        category: 'postprocessing',
-        params: { showCi: true },
+        params: { zThreshold: 3.5, cusumK: 0.75, cusumH: 5.0 },
       },
     },
   ];
 
   const edges: PipelineEdge[] = [
     { id: 'e1-2', source: 'node_src_1', target: 'node_win_2', animated: false },
-    { id: 'e1-3', source: 'node_src_1', target: 'node_detrend_3', animated: false },
-    { id: 'e2-4', source: 'node_win_2', target: 'node_lstm_4', animated: false },
+    { id: 'e2-3', source: 'node_win_2', target: 'node_detrend_3', animated: false },
     { id: 'e3-4', source: 'node_detrend_3', target: 'node_lstm_4', animated: false },
-    { id: 'e3-5', source: 'node_detrend_3', target: 'node_ci_5', animated: false },
-    { id: 'e4-7', source: 'node_lstm_4', target: 'node_scope_7', animated: false },
+    { id: 'e4-5', source: 'node_lstm_4', target: 'node_ci_5', animated: false },
     { id: 'e5-7', source: 'node_ci_5', target: 'node_scope_7', animated: false },
     { id: 'e4-6', source: 'node_lstm_4', target: 'node_anom_6', animated: false },
   ];

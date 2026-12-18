@@ -251,18 +251,32 @@ export async function runPipelineInferenceAndLog(params: {
   sourceName: string;
   dataSourceId?: number | null;
   samples?: number[];
+  replaceBuffer?: boolean;
   persistLog?: boolean;
 }) {
   const project = await getProjectById(params.projectId);
   if (!project) return null;
 
-  if (params.samples && params.dataSourceId) {
-    appendSourceSamples(params.dataSourceId, params.samples);
+  const cleanSamples = params.samples?.filter((v) => Number.isFinite(v));
+  if (cleanSamples && params.dataSourceId) {
+    if (params.replaceBuffer) {
+      sourceBuffers.set(params.dataSourceId, cleanSamples.slice(-512));
+    } else {
+      appendSourceSamples(params.dataSourceId, cleanSamples);
+    }
   }
 
-  const series = params.samples
-    ? appendProjectSamples(params.projectId, params.samples)
-    : getProjectBuffer(params.projectId);
+  let series: number[];
+  if (cleanSamples) {
+    if (params.replaceBuffer) {
+      setProjectBuffer(params.projectId, cleanSamples);
+      series = getProjectBuffer(params.projectId);
+    } else {
+      series = appendProjectSamples(params.projectId, cleanSamples);
+    }
+  } else {
+    series = getProjectBuffer(params.projectId);
+  }
 
   const pipeline = await getPipeline(params.projectId);
   const nodes = pipeline?.nodesJson || [];
@@ -746,6 +760,7 @@ export async function startProjectStream(projectId: number, dataSourceId: number
         dataSourceId,
         sourceName: record.name,
         samples: nums,
+        replaceBuffer: true,
       });
     }
     return;
