@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: #F3F6FA;
+    color: #0F172A;
+  }
+
+  .font-mono,
+  code,
+  pre {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Fluent scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* React Flow Fluent Overrides */
+.react-flow__node {
+  border-radius: 10px;
+}
+
+.react-flow__handle {
+  width: 9px;
+  height: 9px;
+  background: #FFFFFF;
+  border: 2px solid #94A3B8;
+}
+
+.react-flow__handle:hover {
+  border-color: #16A34A;
+  background: #F0FDF4;
+}
+
+.react-flow__edge-path {
+  stroke: #64748B;
+  stroke-width: 1.75;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: #16A34A;
+  stroke-width: 2.25;
+}

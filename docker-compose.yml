@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: foresense-postgres
+    environment:
+      POSTGRES_USER: foresense
+      POSTGRES_PASSWORD: foresense_dev_password
+      POSTGRES_DB: foresense
+    ports:
+      - "5432:5432"
+    volumes:
+      - foresense_pgdata:/var/lib/postgresql/data
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: foresense-rustfs
+    environment:
+      RUSTFS_ACCESS_KEY: foresense_admin
+      RUSTFS_SECRET_KEY: foresense_secret_key
+    ports:
+      - "9000:9000"
+    volumes:
+      - foresense_rustfs_data:/data
+
+volumes:
+  foresense_pgdata:
+  foresense_rustfs_data:
