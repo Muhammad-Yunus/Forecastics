@@ -4,10 +4,25 @@ import type {
   PipelineEdge,
   PipelineNode,
 } from '../../src/types/foresense.ts';
+import {
+  computeSavitzkyGolayWeights,
+  predictWithRecurrentWeights,
+  runRealDeepAr,
+  runRealElm,
+  runRealEpsilonSvr,
+  runRealPatchTst,
+  runRealQuantileGradientBoost,
+  runRealTemporalCnn,
+  runTrainedLstmOrGru,
+  type TrainedRecurrentWeights,
+} from './realModels.ts';
+
+export type { TrainedRecurrentWeights };
 
 export interface TrainedModelWeights {
   version: string;
   modelType: string;
+  arch?: 'ridge_ar' | 'lstm' | 'gru';
   lagCount: number;
   weights: number[];
   seasonalPeriod: number;
@@ -19,6 +34,7 @@ export interface TrainedModelWeights {
   quantizedInt8: number[];
   quantScale: number;
   quantZeroPoint: number;
+  recurrent?: TrainedRecurrentWeights;
 }
 
 type TransformStep =
@@ -26,7 +42,7 @@ type TransformStep =
   | { kind: 'linear_trend'; intercept: number; slope: number; baseLen: number }
   | { kind: 'seasonal'; profile: number[]; period: number; baseLen: number }
   | { kind: 'diff1'; lastLevel: number }
-  | { kind: 'diff2'; lastLevel: number; prevDelta: number }
+  | { kind: 'diff2'; lastLevel: number; prevDelta: number; damping: number }
   | { kind: 'log1p'; shift: number }
   | { kind: 'boxcox'; lambda: number; shift: number }
   | { kind: 'minmax'; min: number; span: number }
@@ -237,11 +253,14 @@ function relu(x: number): number {
 // 16 DISTINCT MATHEMATICAL FORECASTING MODELS
 // =========================================================================
 
-// 1. Auto-ARIMA(p, d, q): BIC order selection + differencing + MA(1) residual feedback
+// 1. Auto-ARIMA(p, d, q): BIC order selection + configurable differencing & MA(1) feedback
 function runAutoArima(
   series: number[],
   horizonSteps: number,
   maxP = 8,
+  diffOrder = -1,
+  maOrder = 1,
+  ridgeLambda = 0.05,
 ): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
   const { mean, std } = meanAndStd(series);
   let num = 0;
@@ -251,13 +270,14 @@ function runAutoArima(
     den += (series[t - 1] - mean) ** 2;
   }
   const r1 = den > 1e-8 ? num / den : 0;
-  const d = r1 > 0.88 && series.length >= 16 ? 1 : 0;
+  const d = diffOrder === 0 || diffOrder === 1 ? diffOrder : r1 > 0.88 && series.length >= 16 ? 1 : 0;
 
   const work = d === 1 ? series.slice(1).map((v, i) => v - series[i]) : [...series];
   const wStats = meanAndStd(work);
   const norm = work.map((v) => (v - wStats.mean) / wStats.std);
 
   const maxOrder = Math.max(1, Math.min(maxP, Math.floor(norm.length / 4)));
+  const lam = Math.max(0.001, Math.min(5.0, ridgeLambda));
   let bestP = 1;
   let bestBic = Infinity;
   let bestPhi: number[] = [0.6];
@@ -273,7 +293,7 @@ function runAutoArima(
       y.push(norm[t]);
     }
     if (X.length === 0) continue;
-    const coefs = solveRidge(X, y, 0.05);
+    const coefs = solveRidge(X, y, lam);
     const res = y.map((yi, i) => yi - X[i].reduce((acc, x, j) => acc + x * coefs[j], 0));
     const rss = Math.max(1e-8, res.reduce((acc, e) => acc + e * e, 0));
     const bic = y.length * Math.log(rss / y.length) + (p + 1) * Math.log(y.length);
@@ -285,13 +305,16 @@ function runAutoArima(
     }
   }
 
-  let maNum = 0;
-  let maDen = 1e-8;
-  for (let i = 1; i < bestResiduals.length; i++) {
-    maNum += bestResiduals[i] * bestResiduals[i - 1];
-    maDen += bestResiduals[i - 1] ** 2;
+  let theta1 = 0;
+  if (maOrder >= 1 && bestResiduals.length > 2) {
+    let maNum = 0;
+    let maDen = 1e-8;
+    for (let i = 1; i < bestResiduals.length; i++) {
+      maNum += bestResiduals[i] * bestResiduals[i - 1];
+      maDen += bestResiduals[i - 1] ** 2;
+    }
+    theta1 = Math.max(-0.6, Math.min(0.6, maNum / maDen));
   }
-  const theta1 = Math.max(-0.6, Math.min(0.6, maNum / maDen));
   const lastErr = bestResiduals[bestResiduals.length - 1] || 0;
   const sigmaE = Math.max(meanAndStd(bestResiduals).std * wStats.std, std * 0.03);
 
@@ -306,7 +329,7 @@ function runAutoArima(
     for (let k = 1; k <= bestP; k++) {
       predNorm += (bestPhi[k] || 0) * (buf[buf.length - k] ?? 0);
     }
-    if (h === 0) predNorm += theta1 * lastErr;
+    if (h === 0 && maOrder >= 1) predNorm += theta1 * lastErr;
     predNorm = Math.max(-4.5, Math.min(4.5, predNorm));
     buf.push(predNorm);
 
@@ -328,19 +351,23 @@ function runAutoArima(
   };
 }
 
-// 2. Prophet-style Additive Piecewise Changepoints + Fourier Harmonics
+// 2. Prophet-style Additive Piecewise Changepoints + Fourier Harmonics (Ridge-regularized)
 function runProphetFourier(
   series: number[],
   seasonalPeriod: number,
   horizonSteps: number,
   changepoints = 6,
+  harmonics = 3,
+  priorScale = 0.45,
 ): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
   const n = series.length;
   const { mean, std } = meanAndStd(series);
   const norm = series.map((v) => (v - mean) / std);
   const period = Math.max(4, seasonalPeriod);
+  const kHarm = Math.max(1, Math.min(8, Math.round(harmonics)));
+  const lam = Math.max(0.01, Math.min(10.0, priorScale));
 
-  const cpCount = Math.min(changepoints, Math.max(1, Math.floor(n / 8)));
+  const cpCount = Math.min(Math.max(1, Math.round(changepoints)), Math.max(1, Math.floor(n / 8)));
   const cpLocs = Array.from({ length: cpCount }, (_, i) =>
     Math.floor(((i + 1) / (cpCount + 1)) * (n * 0.85)),
   );
@@ -351,7 +378,7 @@ function runProphetFourier(
     for (const cp of cpLocs) {
       row.push(t >= cp ? (t - cp) / Math.max(1, n) : 0);
     }
-    for (let k = 1; k <= 3; k++) {
+    for (let k = 1; k <= kHarm; k++) {
       const ang = (2 * Math.PI * k * t) / period;
       row.push(Math.sin(ang), Math.cos(ang));
     }
@@ -359,7 +386,7 @@ function runProphetFourier(
   };
 
   const X = norm.map((_, t) => buildRow(t));
-  const w = solveRidge(X, norm, 0.45);
+  const w = solveRidge(X, norm, lam);
   const residuals = norm.map((y, i) => (y - X[i].reduce((a, x, j) => a + x * w[j], 0)) * std);
   const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
 
@@ -379,234 +406,7 @@ function runProphetFourier(
   return { forecast, upper, lower, residuals };
 }
 
-// 3 & 4. Gated Recurrent Network (LSTM & GRU state trajectories + Ridge readout)
-function runGatedRecurrentModel(
-  series: number[],
-  horizonSteps: number,
-  variant: 'lstm' | 'gru',
-  seasonalPeriod: number,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const seqLen = Math.max(3, Math.min(12, Math.floor(norm.length / 4)));
-  const hiddenSize = 4;
-
-  const Wx = Array.from({ length: hiddenSize }, (_, r) =>
-    Array.from({ length: 3 }, (__, c) => 0.35 * Math.cos((r + 1) * (c + 1) * 0.7)),
-  );
-  const Wh = Array.from({ length: hiddenSize }, (_, r) =>
-    Array.from({ length: hiddenSize }, (__, c) => (r === c ? 0.5 : 0.12 * Math.sin(r + c + 1))),
-  );
-
-  const encodeWindow = (seq: number[], baseT: number): number[] => {
-    let h = new Array<number>(hiddenSize).fill(0);
-    let c = new Array<number>(hiddenSize).fill(0);
-    for (let s = 0; s < seq.length; s++) {
-      const t = baseT + s;
-      const phase = (2 * Math.PI * t) / Math.max(2, seasonalPeriod);
-      const xVec = [seq[s], Math.sin(phase), Math.cos(phase)];
-      const nextH = new Array<number>(hiddenSize).fill(0);
-      const nextC = new Array<number>(hiddenSize).fill(0);
-
-      for (let i = 0; i < hiddenSize; i++) {
-        let pre = Wx[i][0] * xVec[0] + Wx[i][1] * xVec[1] + Wx[i][2] * xVec[2];
-        for (let j = 0; j < hiddenSize; j++) pre += Wh[i][j] * h[j];
-
-        if (variant === 'lstm') {
-          const f = sigmoid(pre + 0.5);
-          const inp = sigmoid(pre);
-          const g = Math.tanh(pre);
-          const o = sigmoid(pre + 0.2);
-          nextC[i] = f * c[i] + inp * g;
-          nextH[i] = o * Math.tanh(nextC[i]);
-        } else {
-          const z = sigmoid(pre + 0.3);
-          const rGate = sigmoid(pre - 0.1);
-          const hCand = Math.tanh(Wx[i][0] * xVec[0] + rGate * pre * 0.5);
-          nextH[i] = (1 - z) * h[i] + z * hCand;
-        }
-      }
-      h = nextH;
-      c = nextC;
-    }
-    const lastVal = seq[seq.length - 1] ?? 0;
-    const prevVal = seq[seq.length - 2] ?? lastVal;
-    const prev2Val = seq[seq.length - 3] ?? prevVal;
-    const delta1 = lastVal - prevVal;
-    const delta2 = prevVal - prev2Val;
-    return [1, delta1, delta2, ...h];
-  };
-
-  const X: number[][] = [];
-  const yDelta: number[] = [];
-  for (let t = seqLen; t < norm.length; t++) {
-    X.push(encodeWindow(norm.slice(t - seqLen, t), t - seqLen));
-    yDelta.push(norm[t] - norm[t - 1]);
-  }
-
-  const Wout =
-    X.length >= hiddenSize + 4
-      ? solveRidge(X, yDelta, 1.4)
-      : [0, 0.25, 0.05, ...new Array<number>(hiddenSize).fill(0.02)];
-
-  const predictDelta = (feat: number[]): number =>
-    Math.max(-0.45, Math.min(0.45, feat.reduce((acc, x, j) => acc + x * (Wout[j] || 0), 0)));
-
-  const residuals = X.map((row, i) => (yDelta[i] - predictDelta(row)) * std);
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.14);
-
-  const buf = [...norm];
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-  for (let hIdx = 0; hIdx < horizonSteps; hIdx++) {
-    const feat = encodeWindow(buf.slice(-seqLen), norm.length + hIdx - seqLen);
-    const prevNorm = buf[buf.length - 1] ?? 0;
-    const damping = Math.exp(-0.04 * hIdx);
-    const pred = Math.max(-4.5, Math.min(4.5, prevNorm + damping * predictDelta(feat)));
-    buf.push(pred);
-    const val = pred * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + hIdx);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-
-  return { forecast, upper, lower, residuals };
-}
-
-// 5. PatchTST Transformer (Patching + Scaled Dot-Product Self-Attention)
-function runPatchTstTransformer(
-  series: number[],
-  horizonSteps: number,
-  patchLenParam = 6,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const patchLen = Math.max(2, Math.min(patchLenParam, Math.floor(norm.length / 4)));
-  const stride = Math.max(1, Math.floor(patchLen / 2));
-
-  const attendPatches = (window: number[]): number[] => {
-    const patches: number[][] = [];
-    for (let i = 0; i + patchLen <= window.length; i += stride) {
-      patches.push(window.slice(i, i + patchLen));
-    }
-    if (patches.length === 0) return [1, ...window.slice(-patchLen)];
-
-    const q = patches[patches.length - 1];
-    const scale = Math.sqrt(patchLen);
-    const logits = patches.map((k) => {
-      let dot = 0;
-      for (let d = 0; d < patchLen; d++) dot += q[d] * k[d];
-      return dot / scale;
-    });
-    const maxLogit = Math.max(...logits);
-    const exps = logits.map((l) => Math.exp(l - maxLogit));
-    const sumExp = exps.reduce((a, b) => a + b, 0);
-    const attn = exps.map((e) => e / sumExp);
-
-    const context = new Array<number>(patchLen).fill(0);
-    for (let p = 0; p < patches.length; p++) {
-      for (let d = 0; d < patchLen; d++) context[d] += attn[p] * patches[p][d];
-    }
-    return [1, ...q, ...context];
-  };
-
-  const lookback = Math.max(patchLen * 3, Math.min(24, Math.floor(norm.length / 2)));
-  const X: number[][] = [];
-  const y: number[] = [];
-  for (let t = lookback; t < norm.length; t++) {
-    X.push(attendPatches(norm.slice(t - lookback, t)));
-    y.push(norm[t]);
-  }
-
-  const head = X.length >= 4 ? solveRidge(X, y, 0.35) : new Array(1 + patchLen * 2).fill(0.1);
-  const residuals = X.map((r, i) => (y[i] - r.reduce((a, x, j) => a + x * (head[j] || 0), 0)) * std);
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
-
-  const buf = [...norm];
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-  for (let h = 0; h < horizonSteps; h++) {
-    const feat = attendPatches(buf.slice(-lookback));
-    const predNorm = Math.max(-4.5, Math.min(4.5, feat.reduce((a, x, j) => a + x * (head[j] || 0), 0)));
-    buf.push(predNorm);
-    const val = predNorm * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.075 * h);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-
-  return { forecast, upper, lower, residuals };
-}
-
-// 6. Temporal CNN (Dilated Causal 1D Convolutions + ReLU + Ridge Readout)
-function runTemporalCnn(
-  series: number[],
-  horizonSteps: number,
-  dilation = 2,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const rf = Math.max(4, dilation * 3);
-
-  const convFeatures = (buf: number[], idx: number): number[] => {
-    const k1 = [0.5, -0.3, 0.2];
-    const k2 = [0.4, 0.35, -0.25];
-    let c1 = 0;
-    let c2 = 0;
-    for (let j = 0; j < 3; j++) {
-      c1 += k1[j] * (buf[idx - j] ?? 0);
-      c2 += k2[j] * (buf[idx - j * dilation] ?? 0);
-    }
-    return [1, buf[idx] ?? 0, relu(c1), relu(-c1), relu(c2), relu(-c2)];
-  };
-
-  const X: number[][] = [];
-  const y: number[] = [];
-  for (let t = rf; t < norm.length; t++) {
-    X.push(convFeatures(norm, t - 1));
-    y.push(norm[t]);
-  }
-  const w = X.length >= 4 ? solveRidge(X, y, 0.3) : [0, 0.7, 0.1, -0.1, 0.1, -0.1];
-  const residuals = X.map((r, i) => (y[i] - r.reduce((a, x, j) => a + x * w[j], 0)) * std);
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
-
-  const buf = [...norm];
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-  for (let h = 0; h < horizonSteps; h++) {
-    const feat = convFeatures(buf, buf.length - 1);
-    const predNorm = Math.max(-4.5, Math.min(4.5, feat.reduce((a, x, j) => a + x * w[j], 0)));
-    buf.push(predNorm);
-    const val = predNorm * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.08 * h);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-  return { forecast, upper, lower, residuals };
-}
-
-// 7. DeepAR Probabilistic Forecaster
-function runDeepAr(
-  series: number[],
-  horizonSteps: number,
-  seasonalPeriod: number,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const weights = fitRidgeAutoregressive(series, seasonalPeriod, horizonSteps, 'deepar_predictor');
-  const pred = predictWithWeights(series, weights, horizonSteps);
-  const diffs = series.slice(1).map((v, i) => v - series[i]);
-  const recentVol = Math.max(meanAndStd(diffs.slice(-12)).std, weights.residualStd);
-  const upper = pred.forecast.map((v, h) => Number((v + 1.96 * recentVol * Math.sqrt(1 + 0.12 * h)).toFixed(4)));
-  const lower = pred.forecast.map((v, h) => Number((v - 1.96 * recentVol * Math.sqrt(1 + 0.12 * h)).toFixed(4)));
-  return { forecast: pred.forecast, upper, lower, residuals: diffs };
-}
-
-// 8. Additive Holt-Winters Triple Exponential Smoothing (Level + Trend + Seasonality)
+// 8. Additive Damped Holt-Winters Triple Exponential Smoothing (Level + Trend + Seasonality + phi)
 function runHoltWintersEts(
   series: number[],
   seasonalPeriod: number,
@@ -614,11 +414,13 @@ function runHoltWintersEts(
   alpha = 0.35,
   beta = 0.12,
   gamma = 0.25,
+  phi = 0.96,
 ): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
   const m = Math.max(2, Math.min(seasonalPeriod, Math.floor(series.length / 2)));
   const a = Math.min(0.95, Math.max(0.02, alpha));
   const b = Math.min(0.95, Math.max(0.0, beta));
   const g = Math.min(0.95, Math.max(0.02, gamma));
+  const dPhi = Math.min(1.0, Math.max(0.5, phi));
 
   let level = series.slice(0, m).reduce((acc, v) => acc + v, 0) / m;
   let trend =
@@ -630,10 +432,10 @@ function runHoltWintersEts(
   const residuals: number[] = [];
   for (let t = m; t < series.length; t++) {
     const sPrev = seasonals[t % m];
-    const fitted = level + trend + sPrev;
+    const fitted = level + dPhi * trend + sPrev;
     residuals.push(series[t] - fitted);
-    const nextLevel = a * (series[t] - sPrev) + (1 - a) * (level + trend);
-    const nextTrend = b * (nextLevel - level) + (1 - b) * trend;
+    const nextLevel = a * (series[t] - sPrev) + (1 - a) * (level + dPhi * trend);
+    const nextTrend = b * (nextLevel - level) + (1 - b) * dPhi * trend;
     const nextSeas = g * (series[t] - nextLevel) + (1 - g) * sPrev;
     level = nextLevel;
     trend = nextTrend;
@@ -645,9 +447,11 @@ function runHoltWintersEts(
   const upper: number[] = [];
   const lower: number[] = [];
 
+  let phiSum = 0;
   for (let h = 1; h <= horizonSteps; h++) {
+    phiSum += Math.pow(dPhi, h);
     const sTerm = seasonals[(series.length + h - 1) % m] ?? 0;
-    const val = level + h * trend + sTerm;
+    const val = level + phiSum * trend + sTerm;
     const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.09 * (h - 1));
     forecast.push(Number(val.toFixed(4)));
     upper.push(Number((val + margin).toFixed(4)));
@@ -656,11 +460,12 @@ function runHoltWintersEts(
   return { forecast, upper, lower, residuals };
 }
 
-// 9. Assimakopoulos Theta Decomposition Model (Theta=0 OLS drift + Theta=2 SES)
+// 9. Assimakopoulos Theta Decomposition Model (Theta=0 OLS drift + configurable Theta SES)
 function runThetaForecaster(
   series: number[],
   horizonSteps: number,
   alpha = 0.3,
+  theta = 2.0,
 ): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
   const n = series.length;
   const meanT = (n - 1) / 2;
@@ -673,16 +478,16 @@ function runThetaForecaster(
   }
   const slope0 = num / den;
   const intercept0 = meanY - slope0 * meanT;
+  const th = Math.max(0.5, Math.min(4.0, theta));
 
-  // Theta=2 line: z_t = 2*y_t - (intercept0 + slope0*t)
-  const theta2 = series.map((y, t) => 2 * y - (intercept0 + slope0 * t));
+  const thetaLine = series.map((y, t) => th * y + (1 - th) * (intercept0 + slope0 * t));
   const a = Math.min(0.95, Math.max(0.05, alpha));
-  let sesLevel = theta2[0] ?? 0;
+  let sesLevel = thetaLine[0] ?? 0;
   const residuals: number[] = [];
   for (let t = 1; t < n; t++) {
-    const fitted = 0.5 * (intercept0 + slope0 * t + sesLevel);
+    const fitted = (1 - 1 / th) * (intercept0 + slope0 * t) + (1 / th) * sesLevel;
     residuals.push(series[t] - fitted);
-    sesLevel = a * theta2[t] + (1 - a) * sesLevel;
+    sesLevel = a * thetaLine[t] + (1 - a) * sesLevel;
   }
 
   const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
@@ -691,7 +496,7 @@ function runThetaForecaster(
   const lower: number[] = [];
   for (let h = 0; h < horizonSteps; h++) {
     const drift = intercept0 + slope0 * (n + h);
-    const val = 0.5 * (drift + sesLevel);
+    const val = (1 - 1 / th) * drift + (1 / th) * sesLevel;
     const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.08 * h);
     forecast.push(Number(val.toFixed(4)));
     upper.push(Number((val + margin).toFixed(4)));
@@ -700,35 +505,56 @@ function runThetaForecaster(
   return { forecast, upper, lower, residuals };
 }
 
-// 10. SARIMAX Seasonal AR(P) + Short-Lag + Fourier Harmonics
+// 10. SARIMA-Fourier Ridge (Seasonal Lag + AR(p) + MA(1) residual feedback + Fourier Harmonics)
 function runSarimaxRidge(
   series: number[],
   seasonalPeriod: number,
   horizonSteps: number,
+  arOrder = 3,
+  maOrder = 1,
+  harmonics = 2,
+  ridgeLambda = 0.25,
 ): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
   const { mean, std } = meanAndStd(series);
   const norm = series.map((v) => (v - mean) / std);
   const sLag = Math.max(2, Math.min(seasonalPeriod, Math.floor(norm.length / 2)));
-  const arLags = [1, 2, 3].filter((k) => k < norm.length);
+  const maxAr = Math.max(1, Math.min(12, Math.round(arOrder)));
+  const arLags = Array.from({ length: maxAr }, (_, i) => i + 1).filter((k) => k < norm.length);
+  const kHarm = Math.max(1, Math.min(6, Math.round(harmonics)));
+  const lam = Math.max(0.01, Math.min(5.0, ridgeLambda));
 
   const buildRow = (buf: number[], t: number): number[] => {
     const row = [1];
     for (const k of arLags) row.push(buf[buf.length - k] ?? 0);
     row.push(buf[buf.length - sLag] ?? 0);
-    const phase = (2 * Math.PI * t) / Math.max(2, seasonalPeriod);
-    row.push(Math.sin(phase), Math.cos(phase));
+    for (let h = 1; h <= kHarm; h++) {
+      const phase = (2 * Math.PI * h * t) / Math.max(2, seasonalPeriod);
+      row.push(Math.sin(phase), Math.cos(phase));
+    }
     return row;
   };
 
-  const start = Math.min(norm.length - 2, Math.max(sLag, 4));
+  const start = Math.min(norm.length - 2, Math.max(sLag, arLags.length + 1));
   const X: number[][] = [];
   const y: number[] = [];
   for (let t = start; t < norm.length; t++) {
     X.push(buildRow(norm.slice(0, t), t));
     y.push(norm[t]);
   }
-  const w = X.length >= 3 ? solveRidge(X, y, 0.25) : new Array(arLags.length + 4).fill(0.15);
-  const residuals = X.map((r, i) => (y[i] - r.reduce((acc, x, j) => acc + x * (w[j] || 0), 0)) * std);
+  const w = X.length >= 3 ? solveRidge(X, y, lam) : new Array(arLags.length + 2 + kHarm * 2).fill(0.1);
+  const resNorm = X.map((r, i) => y[i] - r.reduce((acc, x, j) => acc + x * (w[j] || 0), 0));
+  const residuals = resNorm.map((e) => e * std);
+  let theta1 = 0;
+  if (maOrder >= 1 && resNorm.length > 2) {
+    let mn = 0;
+    let md = 1e-8;
+    for (let i = 1; i < resNorm.length; i++) {
+      mn += resNorm[i] * resNorm[i - 1];
+      md += resNorm[i - 1] * resNorm[i - 1];
+    }
+    theta1 = Math.max(-0.55, Math.min(0.55, mn / md));
+  }
+  const lastErr = resNorm[resNorm.length - 1] || 0;
   const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
 
   const buf = [...norm];
@@ -737,251 +563,8 @@ function runSarimaxRidge(
   const lower: number[] = [];
   for (let h = 0; h < horizonSteps; h++) {
     const feat = buildRow(buf, norm.length + h);
-    const predNorm = Math.max(-4.5, Math.min(4.5, feat.reduce((acc, x, j) => acc + x * (w[j] || 0), 0)));
-    buf.push(predNorm);
-    const val = predNorm * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.08 * h);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-  return { forecast, upper, lower, residuals };
-}
-
-// 11. KNN Delay-Embedding Analog Trajectory Forecaster
-function runKnnPatternForecast(
-  series: number[],
-  horizonSteps: number,
-  neighborsK = 4,
-  embedLenParam = 6,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const embedLen = Math.max(2, Math.min(embedLenParam, Math.floor(norm.length / 3)));
-
-  const query = norm.slice(-embedLen);
-  const candidates: Array<{ dist: number; idx: number }> = [];
-  for (let i = embedLen; i < norm.length - 1; i++) {
-    let distSq = 0;
-    for (let j = 0; j < embedLen; j++) {
-      const diff = query[j] - norm[i - embedLen + j];
-      distSq += diff * diff;
-    }
-    candidates.push({ dist: Math.sqrt(distSq), idx: i });
-  }
-  candidates.sort((a, b) => a.dist - b.dist);
-  const topK = candidates.slice(0, Math.max(1, Math.min(neighborsK, candidates.length)));
-
-  const weights = topK.map((c) => 1 / Math.max(0.05, c.dist));
-  const wSum = weights.reduce((a, b) => a + b, 0) || 1;
-  const residuals = candidates.slice(0, 12).map((c) => (norm[c.idx] - query[query.length - 1]) * std);
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.05);
-
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-  for (let h = 0; h < horizonSteps; h++) {
-    let predNorm = 0;
-    if (topK.length > 0) {
-      for (let k = 0; k < topK.length; k++) {
-        const targetIdx = topK[k].idx + h;
-        const valNorm =
-          targetIdx < norm.length
-            ? norm[targetIdx]
-            : norm[topK[k].idx + (h % Math.max(1, norm.length - topK[k].idx))];
-        predNorm += (weights[k] / wSum) * valNorm;
-      }
-    } else {
-      predNorm = norm[norm.length - 1] ?? 0;
-    }
-    const val = predNorm * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.09 * h);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-  return { forecast, upper, lower, residuals };
-}
-
-// 12. Extreme Learning Machine (Random Orthogonal Projection + tanh + Closed-Form Ridge)
-function runElmNeuralNet(
-  series: number[],
-  horizonSteps: number,
-  hiddenUnits = 12,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const lag = Math.max(2, Math.min(8, Math.floor(norm.length / 4)));
-  const H = Math.max(4, Math.min(18, hiddenUnits));
-
-  const project = (lags: number[]): number[] => {
-    const out = [1];
-    for (let u = 0; u < H; u++) {
-      let acc = 0.25 * Math.sin(u * 1.37);
-      for (let j = 0; j < lags.length; j++) {
-        const w = 0.65 * Math.cos((u + 1) * (j + 2) * 0.91);
-        acc += w * lags[j];
-      }
-      out.push(Math.tanh(acc));
-    }
-    return out;
-  };
-
-  const X: number[][] = [];
-  const y: number[] = [];
-  for (let t = lag; t < norm.length; t++) {
-    X.push(project(norm.slice(t - lag, t)));
-    y.push(norm[t]);
-  }
-  const beta = X.length >= 3 ? solveRidge(X, y, 0.5) : new Array(H + 1).fill(0.05);
-  const residuals = X.map((r, i) => (y[i] - r.reduce((a, x, j) => a + x * (beta[j] || 0), 0)) * std);
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
-
-  const buf = [...norm];
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-  for (let h = 0; h < horizonSteps; h++) {
-    const feat = project(buf.slice(-lag));
-    const predNorm = Math.max(-4.5, Math.min(4.5, feat.reduce((a, x, j) => a + x * (beta[j] || 0), 0)));
-    buf.push(predNorm);
-    const val = predNorm * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.08 * h);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-  return { forecast, upper, lower, residuals };
-}
-
-// 13. RBF Kernel Ridge Regression (Dual Gaussian Kernel Solver)
-function runRbfKernelSvr(
-  series: number[],
-  horizonSteps: number,
-  gamma = 0.25,
-  ridgeLambda = 0.3,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const lag = Math.max(2, Math.min(6, Math.floor(norm.length / 4)));
-  const trainStart = Math.max(lag, norm.length - 48);
-
-  const vecs: number[][] = [];
-  const y: number[] = [];
-  for (let t = trainStart; t < norm.length; t++) {
-    vecs.push(norm.slice(t - lag, t));
-    y.push(norm[t]);
-  }
-  if (vecs.length < 3) {
-    return runThetaForecaster(series, horizonSteps, 0.3);
-  }
-
-  const rbf = (a: number[], b: number[]) => {
-    let d2 = 0;
-    for (let i = 0; i < a.length; i++) d2 += (a[i] - b[i]) ** 2;
-    return Math.exp(-gamma * d2);
-  };
-
-  const m = vecs.length;
-  const K = Array.from({ length: m }, (_, i) =>
-    Array.from({ length: m }, (__, j) => rbf(vecs[i], vecs[j]) + (i === j ? ridgeLambda : 0)),
-  );
-  const alpha = solveLinearSystem(K, y);
-  const residuals = vecs.map((v, i) => {
-    const pred = vecs.reduce((acc, vj, j) => acc + alpha[j] * rbf(v, vj), 0);
-    return (y[i] - pred) * std;
-  });
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
-
-  const buf = [...norm];
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-  for (let h = 0; h < horizonSteps; h++) {
-    const q = buf.slice(-lag);
-    const predNorm = Math.max(
-      -4.5,
-      Math.min(4.5, vecs.reduce((acc, vj, j) => acc + alpha[j] * rbf(q, vj), 0)),
-    );
-    buf.push(predNorm);
-    const val = predNorm * std + mean;
-    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.08 * h);
-    forecast.push(Number(val.toFixed(4)));
-    upper.push(Number((val + margin).toFixed(4)));
-    lower.push(Number((val - margin).toFixed(4)));
-  }
-  return { forecast, upper, lower, residuals };
-}
-
-// 14. Stagewise Gradient Boosted Regressor over Lag Features
-function runGradientBoostedForecast(
-  series: number[],
-  horizonSteps: number,
-  nEstimators = 8,
-  learningRate = 0.35,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
-  const { mean, std } = meanAndStd(series);
-  const norm = series.map((v) => (v - mean) / std);
-  const lag = Math.max(2, Math.min(6, Math.floor(norm.length / 4)));
-
-  const X: number[][] = [];
-  const y: number[] = [];
-  for (let t = lag; t < norm.length; t++) {
-    X.push([1, ...norm.slice(t - lag, t)]);
-    y.push(norm[t]);
-  }
-  if (X.length < 3) return runThetaForecaster(series, horizonSteps, 0.3);
-
-  const F = new Array<number>(y.length).fill(0);
-  const trees: Array<{ featIdx: number; threshold: number; leftVal: number; rightVal: number }> = [];
-  const lr = Math.min(0.8, Math.max(0.05, learningRate));
-
-  for (let m = 0; m < nEstimators; m++) {
-    const res = y.map((yi, i) => yi - F[i]);
-    let bestLoss = Infinity;
-    let bestSplit = { featIdx: 1, threshold: 0, leftVal: 0, rightVal: 0 };
-
-    for (let f = 1; f < X[0].length; f++) {
-      const vals = X.map((row) => row[f]);
-      for (const thr of vals) {
-        const leftIdx: number[] = [];
-        const rightIdx: number[] = [];
-        for (let i = 0; i < X.length; i++) {
-          if (X[i][f] <= thr) leftIdx.push(i);
-          else rightIdx.push(i);
-        }
-        if (leftIdx.length === 0 || rightIdx.length === 0) continue;
-        const lv = leftIdx.reduce((a, i) => a + res[i], 0) / leftIdx.length;
-        const rv = rightIdx.reduce((a, i) => a + res[i], 0) / rightIdx.length;
-        let sse = 0;
-        for (const i of leftIdx) sse += (res[i] - lv) ** 2;
-        for (const i of rightIdx) sse += (res[i] - rv) ** 2;
-        if (sse < bestLoss) {
-          bestLoss = sse;
-          bestSplit = { featIdx: f, threshold: thr, leftVal: lv, rightVal: rv };
-        }
-      }
-    }
-    trees.push(bestSplit);
-    for (let i = 0; i < X.length; i++) {
-      const step = X[i][bestSplit.featIdx] <= bestSplit.threshold ? bestSplit.leftVal : bestSplit.rightVal;
-      F[i] += lr * step;
-    }
-  }
-
-  const residuals = y.map((yi, i) => (yi - F[i]) * std);
-  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.03);
-  const buf = [...norm];
-  const forecast: number[] = [];
-  const upper: number[] = [];
-  const lower: number[] = [];
-
-  for (let h = 0; h < horizonSteps; h++) {
-    const row = [1, ...buf.slice(-lag)];
-    let predNorm = 0;
-    for (const t of trees) {
-      predNorm += lr * ((row[t.featIdx] ?? 0) <= t.threshold ? t.leftVal : t.rightVal);
-    }
+    let predNorm = feat.reduce((acc, x, j) => acc + x * (w[j] || 0), 0);
+    if (h === 0 && maOrder >= 1) predNorm += theta1 * lastErr;
     predNorm = Math.max(-4.5, Math.min(4.5, predNorm));
     buf.push(predNorm);
     const val = predNorm * std + mean;
@@ -992,6 +575,97 @@ function runGradientBoostedForecast(
   }
   return { forecast, upper, lower, residuals };
 }
+
+// 11. KNN Delay-Embedding Analog Trajectory Forecaster (zero modulo wrap + real LOO residuals)
+function runKnnPatternForecast(
+  series: number[],
+  horizonSteps: number,
+  neighborsK = 4,
+  embedLenParam = 6,
+  metric = 'euclidean',
+  horizonMode = 'clamped',
+): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
+  const { mean, std } = meanAndStd(series);
+  const norm = series.map((v) => (v - mean) / std);
+  const embedLen = Math.max(2, Math.min(embedLenParam, Math.floor(norm.length / 3)));
+  const kNum = Math.max(1, Math.min(20, Math.round(neighborsK)));
+
+  const distFn = (a: number[], bStart: number): number => {
+    let acc = 0;
+    for (let j = 0; j < embedLen; j++) {
+      const diff = a[j] - norm[bStart + j];
+      acc += metric === 'manhattan' ? Math.abs(diff) : diff * diff;
+    }
+    return metric === 'manhattan' ? acc : Math.sqrt(acc);
+  };
+
+  // True historical leave-one-out 1-step residuals for honest uncertainty calibration
+  const residuals: number[] = [];
+  for (let t = embedLen + 2; t < norm.length - 1; t++) {
+    const qHist = norm.slice(t - embedLen, t);
+    const cands: Array<{ dist: number; nextVal: number }> = [];
+    for (let i = embedLen; i < t - 1; i++) {
+      cands.push({ dist: distFn(qHist, i - embedLen), nextVal: norm[i] });
+    }
+    cands.sort((a, b) => a.dist - b.dist);
+    const tk = cands.slice(0, Math.min(kNum, cands.length));
+    if (tk.length > 0) {
+      const ws = tk.map((c) => 1 / Math.max(0.05, c.dist));
+      const wSum = ws.reduce((a, b) => a + b, 0) || 1;
+      const pred = tk.reduce((acc, c, idx) => acc + (ws[idx] / wSum) * c.nextVal, 0);
+      residuals.push((norm[t] - pred) * std);
+    }
+  }
+  const sigmaE = Math.max(meanAndStd(residuals).std, std * 0.05);
+
+  const query = norm.slice(-embedLen);
+  const candidates: Array<{ dist: number; idx: number }> = [];
+  for (let i = embedLen; i < norm.length - 1; i++) {
+    candidates.push({ dist: distFn(query, i - embedLen), idx: i });
+  }
+  candidates.sort((a, b) => a.dist - b.dist);
+  const topK = candidates.slice(0, Math.min(kNum, candidates.length));
+
+  const weights = topK.map((c) => 1 / Math.max(0.05, c.dist));
+  const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+
+  const forecast: number[] = [];
+  const upper: number[] = [];
+  const lower: number[] = [];
+  const anchor = norm[norm.length - 1] ?? 0;
+  for (let h = 0; h < horizonSteps; h++) {
+    let predNorm = 0;
+    let activeWeight = 0;
+    if (topK.length > 0) {
+      for (let k = 0; k < topK.length; k++) {
+        const targetIdx = topK[k].idx + h;
+        if (targetIdx < norm.length) {
+          predNorm += (weights[k] / wSum) * norm[targetIdx];
+          activeWeight += weights[k] / wSum;
+        } else if (horizonMode === 'clamped') {
+          predNorm += (weights[k] / wSum) * norm[norm.length - 1];
+          activeWeight += weights[k] / wSum;
+        }
+      }
+      if (activeWeight > 1e-6 && activeWeight < 0.999) {
+        predNorm /= activeWeight;
+      } else if (activeWeight <= 1e-6) {
+        predNorm = anchor;
+      }
+    } else {
+      predNorm = anchor;
+    }
+    const val = predNorm * std + mean;
+    const margin = 1.96 * sigmaE * Math.sqrt(1 + 0.09 * h);
+    forecast.push(Number(val.toFixed(4)));
+    upper.push(Number((val + margin).toFixed(4)));
+    lower.push(Number((val - margin).toFixed(4)));
+  }
+  return { forecast, upper, lower, residuals };
+}
+
+// Real ELM, Epsilon-SVR, and Pinball Quantile GBDT are imported from ./realModels.ts
+
 
 export function fitRidgeAutoregressive(
   series: number[],
@@ -1365,8 +1039,9 @@ function invertTransforms(
       case 'diff2': {
         let delta = tr.prevDelta;
         let lvl = tr.lastLevel;
+        const damp = Number.isFinite(tr.damping) ? tr.damping : 0.9;
         out = out.map((v) => {
-          delta = 0.82 * delta + v;
+          delta = damp * delta + v;
           lvl += delta;
           return lvl;
         });
@@ -1393,6 +1068,11 @@ function invertBoundsDelta(
   boundTransformed: number[],
   packet: NodeExecutionPacket,
 ): number[] {
+  // Use exact inverse transformation pipeline so log1p/boxcox/minmax/zscore/robust_iqr bounds stay physically consistent
+  const hasNonLinear = packet.transforms.some((t) => t.kind === 'log1p' || t.kind === 'boxcox');
+  if (hasNonLinear) {
+    return invertTransforms(boundTransformed, packet);
+  }
   let linearScale = 1;
   let diffBoost = false;
   for (const tr of packet.transforms) {
@@ -1423,10 +1103,15 @@ function applyDspBlock(
   switch (blockType) {
     case 'sliding_window': {
       const size = Math.max(8, Number(params['windowSize'] || 168));
+      const hop = Math.max(1, Math.min(size, Math.round(Number(params['hopSize'] || 1))));
+      // Align trailing window end to the hop boundary when hop > 1 and series exceeds window
+      const excess = series.length > size ? (series.length - size) % hop : 0;
+      const endIdx = series.length - excess;
+      const startIdx = Math.max(0, endIdx - size);
       return {
         ...packet,
-        series: series.slice(-size),
-        rawSeries: packet.rawSeries.slice(-size),
+        series: series.slice(startIdx, endIdx),
+        rawSeries: packet.rawSeries.slice(startIdx, endIdx),
       };
     }
     case 'dc_offset_removal': {
@@ -1470,6 +1155,20 @@ function applyDspBlock(
       };
     }
     case 'first_difference': {
+      const order = Math.max(1, Math.min(2, Math.round(Number(params['order'] ?? 1))));
+      if (order === 2 && series.length >= 3) {
+        const lastLevel = series[series.length - 1];
+        const prevDelta = series[series.length - 1] - series[series.length - 2];
+        const out: number[] = [];
+        for (let i = 2; i < series.length; i++) {
+          out.push(Number((series[i] - 2 * series[i - 1] + series[i - 2]).toFixed(4)));
+        }
+        return {
+          ...packet,
+          series: out,
+          transforms: [...packet.transforms, { kind: 'diff2', lastLevel, prevDelta, damping: 0.9 }],
+        };
+      }
       if (series.length < 2) return { ...packet };
       const lastLevel = series[series.length - 1];
       const out = series.slice(1).map((v, i) => Number((v - series[i]).toFixed(4)));
@@ -1481,6 +1180,7 @@ function applyDspBlock(
     }
     case 'second_difference': {
       if (series.length < 3) return { ...packet };
+      const damping = Math.max(0.5, Math.min(1.0, Number(params['damping'] ?? 0.9)));
       const lastLevel = series[series.length - 1];
       const prevDelta = series[series.length - 1] - series[series.length - 2];
       const out: number[] = [];
@@ -1490,7 +1190,7 @@ function applyDspBlock(
       return {
         ...packet,
         series: out,
-        transforms: [...packet.transforms, { kind: 'diff2', lastLevel, prevDelta }],
+        transforms: [...packet.transforms, { kind: 'diff2', lastLevel, prevDelta, damping }],
       };
     }
     case 'moving_average_fir': {
@@ -1601,13 +1301,16 @@ function applyDspBlock(
       return { ...packet, series: out };
     }
     case 'savitzky_golay': {
-      if (series.length < 5) return { ...packet };
-      const coeffs = [-3, 12, 17, 12, -3];
+      const frameLen = Number(params['frameLen'] ?? 5);
+      const polyOrder = Number(params['polyOrder'] ?? 2);
+      const coeffs = computeSavitzkyGolayWeights(frameLen, polyOrder);
+      const half = Math.floor(coeffs.length / 2);
+      if (series.length < coeffs.length) return { ...packet };
       const out = series.map((v, i) => {
-        if (i < 2 || i >= series.length - 2) return v;
+        if (i < half || i >= series.length - half) return v;
         let sum = 0;
-        for (let k = -2; k <= 2; k++) sum += coeffs[k + 2] * series[i + k];
-        return Number((sum / 35).toFixed(4));
+        for (let k = -half; k <= half; k++) sum += coeffs[k + half] * series[i + k];
+        return Number(sum.toFixed(4));
       });
       return { ...packet, series: out };
     }
@@ -1681,6 +1384,7 @@ function applyDspBlock(
     }
     case 'signal_resampler': {
       const factor = Math.max(2, Math.min(4, Number(params['factor'] || 2)));
+      const maxSamples = Math.max(64, Math.min(1024, Math.round(Number(params['maxSamples'] || 512))));
       if (series.length < 2) return { ...packet };
       const out: number[] = [];
       for (let i = 0; i < series.length - 1; i++) {
@@ -1691,7 +1395,7 @@ function applyDspBlock(
         }
       }
       out.push(series[series.length - 1]);
-      return { ...packet, series: out.slice(-240) };
+      return { ...packet, series: out.slice(-maxSamples) };
     }
     case 'minmax_scaler': {
       const min = Math.min(...series);
@@ -1961,67 +1665,150 @@ function dispatchForecastModel(
   horizonSteps: number,
   params: Record<string, unknown>,
   trainedWeights?: TrainedModelWeights | null,
-): { forecast: number[]; upper: number[]; lower: number[]; residuals: number[] } {
+): {
+  forecast: number[];
+  upper: number[];
+  lower: number[];
+  residuals: number[];
+  trainedRecurrent?: TrainedRecurrentWeights;
+} {
   switch (blockType) {
     case 'auto_arima':
-      return runAutoArima(series, horizonSteps, Number(params['maxP'] || 8));
+      return runAutoArima(
+        series,
+        horizonSteps,
+        Number(params['maxP'] ?? 8),
+        Number(params['diffOrder'] ?? -1),
+        Number(params['maOrder'] ?? 1),
+        Number(params['ridgeLambda'] ?? 0.05),
+      );
     case 'prophet_forecast':
       return runProphetFourier(
         series,
         seasonalPeriod,
         horizonSteps,
-        Number(params['changepoints'] || 6),
+        Number(params['changepoints'] ?? 6),
+        Number(params['harmonics'] ?? 3),
+        Number(params['changepointPriorScale'] ?? 0.45),
       );
-    case 'lstm_forecast':
-      return runGatedRecurrentModel(series, horizonSteps, 'lstm', seasonalPeriod);
-    case 'gru_forecast':
-      return runGatedRecurrentModel(series, horizonSteps, 'gru', seasonalPeriod);
+    case 'lstm_forecast': {
+      if (trainedWeights?.arch === 'lstm' && trainedWeights.recurrent && params['useCachedWeights'] === true) {
+        const pred = predictWithRecurrentWeights(series, trainedWeights.recurrent, horizonSteps);
+        return { ...pred, residuals: [], trainedRecurrent: trainedWeights.recurrent };
+      }
+      return runTrainedLstmOrGru(series, horizonSteps, 'lstm', seasonalPeriod, {
+        hiddenSize: Number(params['hiddenSize'] ?? 6),
+        seqLen: Number(params['seqLen'] ?? 10),
+        learningRate: Number(params['learningRate'] ?? 0.015),
+        epochs: Number(params['epochs'] ?? 24),
+        clipGrad: Number(params['clipGrad'] ?? 3.0),
+        weightDecay: Number(params['weightDecay'] ?? 0.0005),
+        damping: Number(params['damping'] ?? 0.03),
+        seed: Number(params['seed'] ?? 42),
+      });
+    }
+    case 'gru_forecast': {
+      if (trainedWeights?.arch === 'gru' && trainedWeights.recurrent && params['useCachedWeights'] === true) {
+        const pred = predictWithRecurrentWeights(series, trainedWeights.recurrent, horizonSteps);
+        return { ...pred, residuals: [], trainedRecurrent: trainedWeights.recurrent };
+      }
+      return runTrainedLstmOrGru(series, horizonSteps, 'gru', seasonalPeriod, {
+        hiddenSize: Number(params['hiddenSize'] ?? 6),
+        seqLen: Number(params['seqLen'] ?? 10),
+        learningRate: Number(params['learningRate'] ?? 0.015),
+        epochs: Number(params['epochs'] ?? 24),
+        clipGrad: Number(params['clipGrad'] ?? 3.0),
+        weightDecay: Number(params['weightDecay'] ?? 0.0005),
+        damping: Number(params['damping'] ?? 0.03),
+        seed: Number(params['seed'] ?? 52),
+      });
+    }
     case 'patchtst_transformer':
-      return runPatchTstTransformer(series, horizonSteps, Number(params['patchLen'] || 6));
+      return runRealPatchTst(series, horizonSteps, {
+        patchLen: Number(params['patchLen'] ?? 6),
+        stride: Number(params['stride'] ?? 3),
+        dModel: Number(params['dModel'] ?? 4),
+        learningRate: Number(params['learningRate'] ?? 0.015),
+        epochs: Number(params['epochs'] ?? 22),
+        seed: Number(params['seed'] ?? 77),
+      });
     case 'temporal_cnn':
-      return runTemporalCnn(series, horizonSteps, Number(params['dilation'] || 2));
+      return runRealTemporalCnn(series, horizonSteps, {
+        dilation: Number(params['dilation'] ?? 2),
+        kernelSize: Number(params['kernelSize'] ?? 3),
+        filters: Number(params['filters'] ?? 4),
+        learningRate: Number(params['learningRate'] ?? 0.02),
+        epochs: Number(params['epochs'] ?? 28),
+        seed: Number(params['seed'] ?? 31),
+      });
     case 'deepar_predictor':
-      return runDeepAr(series, horizonSteps, seasonalPeriod);
+      return runRealDeepAr(series, horizonSteps, seasonalPeriod, {
+        hiddenSize: Number(params['hiddenSize'] ?? 4),
+        seqLen: Number(params['seqLen'] ?? 8),
+        learningRate: Number(params['learningRate'] ?? 0.015),
+        epochs: Number(params['epochs'] ?? 20),
+        seed: Number(params['seed'] ?? 108),
+      });
     case 'holt_winters_ets':
       return runHoltWintersEts(
         series,
         seasonalPeriod,
         horizonSteps,
-        Number(params['alpha'] || 0.35),
-        Number(params['beta'] || 0.12),
-        Number(params['gamma'] || 0.25),
+        Number(params['alpha'] ?? 0.35),
+        Number(params['beta'] ?? 0.12),
+        Number(params['gamma'] ?? 0.25),
+        Number(params['phi'] ?? 0.96),
       );
     case 'theta_forecaster':
-      return runThetaForecaster(series, horizonSteps, Number(params['alpha'] || 0.3));
+      return runThetaForecaster(
+        series,
+        horizonSteps,
+        Number(params['alpha'] ?? 0.3),
+        Number(params['theta'] ?? 2.0),
+      );
     case 'sarimax_ridge':
       return runSarimaxRidge(
         series,
-        Number(params['seasonalLag'] || seasonalPeriod),
+        Number(params['seasonalLag'] ?? seasonalPeriod),
         horizonSteps,
+        Number(params['arOrder'] ?? 3),
+        Number(params['maOrder'] ?? 1),
+        Number(params['harmonics'] ?? 2),
+        Number(params['ridgeLambda'] ?? 0.25),
       );
     case 'knn_pattern_forecast':
       return runKnnPatternForecast(
         series,
         horizonSteps,
-        Number(params['neighborsK'] || 4),
-        Number(params['embedLen'] || 6),
+        Number(params['neighborsK'] ?? 4),
+        Number(params['embedLen'] ?? 6),
+        String(params['metric'] ?? 'euclidean'),
+        String(params['horizonMode'] ?? 'clamped'),
       );
     case 'elm_neural_net':
-      return runElmNeuralNet(series, horizonSteps, Number(params['hiddenUnits'] || 12));
+      return runRealElm(series, horizonSteps, {
+        hiddenUnits: Number(params['hiddenUnits'] ?? 12),
+        lagOrder: Number(params['lagOrder'] ?? 6),
+        ridgeLambda: Number(params['ridgeLambda'] ?? 0.5),
+        seed: Number(params['seed'] ?? 1337),
+        activation: String(params['activation'] ?? 'tanh'),
+      });
     case 'svr_rbf_kernel':
-      return runRbfKernelSvr(
-        series,
-        horizonSteps,
-        Number(params['gamma'] || 0.25),
-        Number(params['ridgeLambda'] || 0.3),
-      );
+      return runRealEpsilonSvr(series, horizonSteps, {
+        gamma: Number(params['gamma'] ?? 0.25),
+        cPenalty: Number(params['cPenalty'] ?? 2.0),
+        epsilon: Number(params['epsilon'] ?? 0.05),
+        maxSupportVectors: Number(params['maxSupportVectors'] ?? 48),
+        lagOrder: Number(params['lagOrder'] ?? 5),
+      });
     case 'quantile_gradient_boost':
-      return runGradientBoostedForecast(
-        series,
-        horizonSteps,
-        Number(params['nEstimators'] || 8),
-        Number(params['learningRate'] || 0.35),
-      );
+      return runRealQuantileGradientBoost(series, horizonSteps, {
+        nEstimators: Number(params['nEstimators'] ?? 12),
+        learningRate: Number(params['learningRate'] ?? 0.25),
+        maxDepth: Number(params['maxDepth'] ?? 2),
+        quantile: Number(params['quantile'] ?? 0.5),
+        lagOrder: Number(params['lagOrder'] ?? 6),
+      });
     default: {
       const weights =
         trainedWeights || fitRidgeAutoregressive(series, seasonalPeriod, horizonSteps, blockType);
@@ -2168,8 +1955,14 @@ export function executePipelineGraph(params: {
               );
 
         const confLevel = Math.min(0.99, Math.max(0.8, Number(blockParams['confidenceLevel'] || 0.95)));
+        const method = String(blockParams['method'] || 'gaussian');
         const zCrit = confLevel >= 0.99 ? 2.576 : confLevel >= 0.95 ? 1.96 : 1.645;
+        const absResSorted = predTransformed.residuals.map((r) => Math.abs(r)).sort((a, b) => a - b);
         const resStd = Math.max(meanAndStd(predTransformed.residuals).std, meanAndStd(base).std * 0.14);
+        const halfWidthBase =
+          method === 'conformal' && absResSorted.length >= 4
+            ? quantileSorted(absResSorted, confLevel)
+            : zCrit * resStd;
         const fcPhys =
           merged.forecast.length > 0
             ? merged.forecast
@@ -2182,10 +1975,10 @@ export function executePipelineGraph(params: {
           if (tr.kind === 'robust_iqr') scaleFactor *= tr.iqr;
         }
         const upperPhys = fcPhys.map((v, h) =>
-          Number((v + zCrit * resStd * scaleFactor * Math.sqrt(1 + h)).toFixed(4)),
+          Number((v + halfWidthBase * scaleFactor * Math.sqrt(1 + 0.18 * h)).toFixed(4)),
         );
         const lowerPhys = fcPhys.map((v, h) =>
-          Number((v - zCrit * resStd * scaleFactor * Math.sqrt(1 + h)).toFixed(4)),
+          Number((v - halfWidthBase * scaleFactor * Math.sqrt(1 + 0.18 * h)).toFixed(4)),
         );
 
         const outPkt: NodeExecutionPacket = {
@@ -2200,7 +1993,7 @@ export function executePipelineGraph(params: {
           forecastOverlay: fcPhys.slice(0, 14),
           upperBound: upperPhys.slice(0, 14),
           lowerBound: lowerPhys.slice(0, 14),
-          statusText: `${Math.round(confLevel * 100)}% Conformal CI`,
+          statusText: `${Math.round(confLevel * 100)}% ${method === 'conformal' ? 'Conformal' : 'Gaussian'} CI`,
         };
         finalForecast = fcPhys;
         finalUpper = upperPhys;
@@ -2236,13 +2029,18 @@ export function executePipelineGraph(params: {
           finalUpper = upPhys;
           finalLower = loPhys;
         } else {
-          const invWeights = cands.map((c) => {
+          const blendMode = String(blockParams['mode'] || 'inverse_rmse');
+          const minWeight = Math.max(0, Math.min(0.5, Number(blockParams['minWeight'] ?? 0.05)));
+          const rawWeights = cands.map((c) => {
+            if (blendMode === 'equal') return 1;
             const rmse = c.residuals.length
               ? Math.sqrt(c.residuals.reduce((a, r) => a + r * r, 0) / c.residuals.length)
               : 1;
             return 1 / Math.max(0.01, rmse);
           });
-          const wSum = invWeights.reduce((a, b) => a + b, 0) || 1;
+          const rawSum = rawWeights.reduce((a, b) => a + b, 0) || 1;
+          const clampedW = rawWeights.map((w) => Math.max(minWeight, w / rawSum));
+          const wSum = clampedW.reduce((a, b) => a + b, 0) || 1;
           const stepCount = Math.min(...cands.map((c) => c.forecast.length));
           const fcBlend: number[] = [];
           const upBlend: number[] = [];
@@ -2252,7 +2050,7 @@ export function executePipelineGraph(params: {
             let uAcc = 0;
             let lAcc = 0;
             for (let c = 0; c < cands.length; c++) {
-              const wt = invWeights[c] / wSum;
+              const wt = clampedW[c] / wSum;
               fAcc += wt * cands[c].forecast[h];
               uAcc += wt * (cands[c].upper[h] ?? cands[c].forecast[h]);
               lAcc += wt * (cands[c].lower[h] ?? cands[c].forecast[h]);
@@ -2261,9 +2059,21 @@ export function executePipelineGraph(params: {
             upBlend.push(Number(uAcc.toFixed(4)));
             loBlend.push(Number(lAcc.toFixed(4)));
           }
-          const blendedRes = cands[0].residuals.map((_, i) =>
-            cands.reduce((acc, c, idx) => acc + (invWeights[idx] / wSum) * (c.residuals[i] ?? 0), 0),
-          );
+          // Align overlapping residual tails instead of zero-padding mismatched lengths
+          const minResLen = Math.min(...cands.map((c) => c.residuals.length).filter((l) => l > 0), 0);
+          const validResLen =
+            cands.every((c) => c.residuals.length > 0) && Number.isFinite(minResLen)
+              ? Math.min(...cands.map((c) => c.residuals.length))
+              : 0;
+          const blendedRes: number[] = [];
+          for (let i = 0; i < validResLen; i++) {
+            let rAcc = 0;
+            for (let c = 0; c < cands.length; c++) {
+              const src = cands[c].residuals;
+              rAcc += (clampedW[c] / wSum) * src[src.length - validResLen + i];
+            }
+            blendedRes.push(rAcc);
+          }
           nodePackets.set(node.id, {
             ...merged,
             modelType: cands[0].modelType,
@@ -2549,9 +2359,20 @@ export function executePipelineGraph(params: {
           prev = alpha * v + (1 - alpha) * prev;
           return Number(prev.toFixed(4));
         });
-        const up = merged.upper;
-        const lo = merged.lower;
-        if (fc.length) finalForecast = fc;
+        // Keep CI band centered smoothly on the EMA-smoothed trajectory
+        const up = merged.upper.map((u, i) => {
+          const half = Math.max(0, u - (rawFc[i] ?? fc[i]));
+          return Number((fc[i] + half).toFixed(4));
+        });
+        const lo = merged.lower.map((l, i) => {
+          const half = Math.max(0, (rawFc[i] ?? fc[i]) - l);
+          return Number((fc[i] - half).toFixed(4));
+        });
+        if (fc.length) {
+          finalForecast = fc;
+          finalUpper = up;
+          finalLower = lo;
+        }
         nodePackets.set(node.id, { ...merged, forecast: fc, upper: up, lower: lo });
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-20),
@@ -2562,31 +2383,83 @@ export function executePipelineGraph(params: {
         };
       } else if (blockType === 'peak_trough_analyzer') {
         const fc = merged.forecast;
+        const prominence = Math.max(0, Number(blockParams['prominence'] ?? 0.1));
         const maxFc = fc.length ? Math.max(...fc) : 0;
         const minFc = fc.length ? Math.min(...fc) : 0;
         const swing = maxFc - minFc;
+        let peaks = 0;
+        let troughs = 0;
+        for (let i = 1; i < fc.length - 1; i++) {
+          if (fc[i] >= fc[i - 1] && fc[i] >= fc[i + 1]) {
+            const leftMin = Math.min(...fc.slice(0, i));
+            const rightMin = Math.min(...fc.slice(i + 1));
+            if (fc[i] - Math.max(leftMin, rightMin) >= prominence) peaks += 1;
+          }
+          if (fc[i] <= fc[i - 1] && fc[i] <= fc[i + 1]) {
+            const leftMax = Math.max(...fc.slice(0, i));
+            const rightMax = Math.max(...fc.slice(i + 1));
+            if (Math.min(leftMax, rightMax) - fc[i] >= prominence) troughs += 1;
+          }
+        }
         if (fc.length) {
-          detectorNotes.push(`Horizon Swing: ${swing.toFixed(2)} [${minFc.toFixed(1)}..${maxFc.toFixed(1)}]`);
+          detectorNotes.push(
+            `Swing ${swing.toFixed(2)} | ${peaks}P/${troughs}T (prom≥${prominence})`,
+          );
         }
         nodePackets.set(node.id, merged);
         nodeWaveforms[node.id] = {
           waveform: merged.rawSeries.slice(-20),
           forecastOverlay: fc.slice(0, 14),
-          statusText: fc.length ? `Peak ${maxFc.toFixed(1)} | Δ ${swing.toFixed(1)}` : 'Awaiting forecast',
+          statusText: fc.length ? `${peaks}P/${troughs}T | Δ ${swing.toFixed(1)}` : 'Awaiting forecast',
         };
       } else if (blockType === 'prediction_metrics_evaluator') {
         const raw = merged.rawSeries;
-        const res = merged.residuals;
-        const { std } = meanAndStd(raw);
-        const mseRes = res.length ? res.reduce((a, r) => a + r * r, 0) / res.length : 0;
-        const r2 = res.length ? Math.max(-1, Math.min(1, 1 - mseRes / Math.max(std * std, 1e-6))) : 0;
-        const bias = res.length ? res.reduce((a, b) => a + b, 0) / res.length : 0;
-        detectorNotes.push(`Eval R²=${r2.toFixed(2)} Bias=${bias.toFixed(2)}`);
+        const testRatio = Math.max(0.1, Math.min(0.5, Number(blockParams['testRatio'] ?? 0.25)));
+        let r2 = 0;
+        let bias = 0;
+        let hitRate = 0;
+        if (!params.skipBacktest && raw.length >= 16) {
+          const holdLen = Math.max(4, Math.min(horizonSteps, Math.floor(raw.length * testRatio)));
+          const splitIdx = Math.max(8, raw.length - holdLen);
+          const trSlice = raw.slice(0, splitIdx);
+          const teSlice = raw.slice(splitIdx);
+          const predEval = dispatchForecastModel(
+            merged.modelType,
+            trSlice,
+            merged.seasonalPeriod,
+            teSlice.length,
+            {},
+          );
+          const { mean: teMean } = meanAndStd(teSlice);
+          let sse = 0;
+          let sst = 1e-6;
+          let biasSum = 0;
+          let dirHits = 0;
+          for (let i = 0; i < teSlice.length; i++) {
+            const act = teSlice[i];
+            const pr = predEval.forecast[i] ?? act;
+            sse += (act - pr) ** 2;
+            sst += (act - teMean) ** 2;
+            biasSum += pr - act;
+            const prev = i === 0 ? trSlice[trSlice.length - 1] : teSlice[i - 1];
+            if ((act - prev) * (pr - prev) >= 0) dirHits += 1;
+          }
+          r2 = Math.max(-1, Math.min(1, 1 - sse / sst));
+          bias = biasSum / teSlice.length;
+          hitRate = Math.round((dirHits / teSlice.length) * 100);
+          detectorNotes.push(`OOS (${Math.round(testRatio * 100)}%) R²=${r2.toFixed(2)} Bias=${bias.toFixed(2)} Hit=${hitRate}%`);
+        } else {
+          const res = merged.residuals;
+          const { std } = meanAndStd(raw);
+          const mseRes = res.length ? res.reduce((a, r) => a + r * r, 0) / res.length : 0;
+          r2 = res.length ? Math.max(-1, Math.min(1, 1 - mseRes / Math.max(std * std, 1e-6))) : 0;
+          bias = res.length ? res.reduce((a, b) => a + b, 0) / res.length : 0;
+        }
         nodePackets.set(node.id, merged);
         nodeWaveforms[node.id] = {
           waveform: raw.slice(-20),
           forecastOverlay: merged.forecast.slice(0, 14),
-          statusText: merged.forecast.length ? `R²=${r2.toFixed(2)} | Bias=${bias.toFixed(2)}` : 'Awaiting forecast',
+          statusText: merged.forecast.length ? `R²=${r2.toFixed(2)} | Hit ${hitRate}%` : 'Awaiting forecast',
         };
       } else {
         // Live Forecast Scope: strictly visualize upstream DAG edges (never bypass disconnected edges)
@@ -2627,6 +2500,22 @@ export function executePipelineGraph(params: {
     const trainSlice = evalSeries.slice(0, split);
     const testSlice = evalSeries.slice(split);
 
+    const slicedPerSource = params.perSourceSeries
+      ? Object.fromEntries(
+          Object.entries(params.perSourceSeries).map(([k, arr]) => [
+            Number(k),
+            arr.slice(0, Math.max(8, Math.floor((arr.length * split) / evalSeries.length))),
+          ]),
+        )
+      : undefined;
+    const primaryForecastNode = sorted.find(
+      (n) =>
+        n.data?.category === 'forecasting' &&
+        n.data?.blockType !== 'confidence_estimator' &&
+        n.data?.blockType !== 'ensemble_blender',
+    );
+    const primaryParams = primaryForecastNode?.data?.params || {};
+
     const pipelineBacktest =
       trainSlice.length >= 8
         ? executePipelineGraph({
@@ -2635,6 +2524,7 @@ export function executePipelineGraph(params: {
             nodes: params.nodes,
             edges: params.edges,
             inputSeries: trainSlice,
+            perSourceSeries: slicedPerSource,
             trainedWeights: params.trainedWeights,
             horizonSteps: testSlice.length,
             skipBacktest: true,
@@ -2653,7 +2543,7 @@ export function executePipelineGraph(params: {
             trainSlice,
             finalSeasonalPeriod,
             testSlice.length,
-            {},
+            primaryParams,
             params.trainedWeights,
           );
 
@@ -2812,6 +2702,33 @@ export function trainPipelineModel(params: {
     modelType,
   );
   finalWeights.version = params.version;
+  finalWeights.arch = 'ridge_ar';
+
+  // Persist real BPTT-trained LSTM/GRU weights when pipeline selects recurrent architecture
+  if (modelType === 'lstm_forecast' || modelType === 'gru_forecast') {
+    const fParams = forecastNode?.data?.params || {};
+    const recOut = runTrainedLstmOrGru(
+      params.series,
+      horizonSteps,
+      modelType === 'lstm_forecast' ? 'lstm' : 'gru',
+      seasonalPeriod,
+      {
+        hiddenSize: Number(fParams['hiddenSize'] ?? 6),
+        seqLen: Number(fParams['seqLen'] ?? 10),
+        learningRate: Number(fParams['learningRate'] ?? 0.015),
+        epochs: Number(fParams['epochs'] ?? 32),
+        clipGrad: Number(fParams['clipGrad'] ?? 3.0),
+        weightDecay: Number(fParams['weightDecay'] ?? 0.0005),
+        damping: Number(fParams['damping'] ?? 0.03),
+        seed: Number(fParams['seed'] ?? 42),
+      },
+    );
+    if (recOut.trainedRecurrent) {
+      finalWeights.arch = modelType === 'lstm_forecast' ? 'lstm' : 'gru';
+      finalWeights.recurrent = recOut.trainedRecurrent;
+      finalWeights.residualStd = recOut.trainedRecurrent.residualStd;
+    }
+  }
 
   return { weights: finalWeights, mae, rmse, mape, accuracyPct };
 }

@@ -1284,91 +1284,134 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
                 </div>
               </>
             ) : selectedNode && selectedData ? (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-[11px] font-semibold text-[#64748B] uppercase">
-                      {selectedData.category}
+              (() => {
+                const catalogSpec = NODE_CATALOG.find(
+                  (spec) => spec.blockType === selectedData.blockType,
+                );
+                const mergedParams: Record<string, unknown> = {
+                  ...(catalogSpec?.defaultParams || {}),
+                  ...(selectedData.params || {}),
+                };
+                const enumOptions: Record<string, string[]> = {
+                  method: ['gaussian', 'conformal'],
+                  metric: ['euclidean', 'manhattan'],
+                  horizonMode: ['clamped', 'direct_offset'],
+                  activation: ['tanh', 'relu'],
+                  mode: ['inverse_rmse', 'equal'],
+                };
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-[#64748B] uppercase">
+                          {selectedData.category}
+                        </div>
+                        <div className="text-[13px] font-semibold text-[#0F172A] truncate">
+                          {selectedData.blockType}
+                        </div>
+                        {catalogSpec?.defaultSubtitle && (
+                          <div className="text-[10.5px] text-[#15803D] font-medium mt-0.5 leading-snug">
+                            {catalogSpec.defaultSubtitle}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={deleteSelectedNode}
+                        className="p-1.5 shrink-0 rounded border border-[#FECACA] text-[#D13438] hover:bg-[#FEF2F2] cursor-pointer"
+                        title="Delete Node"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <div className="text-[13px] font-semibold text-[#0F172A]">
-                      {selectedData.blockType}
+
+                    <div className="space-y-1">
+                      <label className="text-[11.5px] font-medium text-[#334155]">Node Label</label>
+                      <input
+                        type="text"
+                        value={selectedData.label}
+                        onChange={(e) => updateSelectedNodeLabel(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded border border-[#CBD5E1] text-[12px]"
+                      />
+                    </div>
+
+                    {selectedData.category === 'sources' && (
+                      <div className="space-y-1">
+                        <label className="text-[11.5px] font-medium text-[#334155]">
+                          Bound Data Source
+                        </label>
+                        <select
+                          value={selectedData.dataSourceId ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : null;
+                            updateNodeDataSource(selectedNode.id, val);
+                          }}
+                          className="w-full h-8 px-2 rounded border border-[#CBD5E1] text-[12px]"
+                        >
+                          <option value="">Select source...</option>
+                          {dataSources.map((ds) => (
+                            <option key={ds.id} value={ds.id}>
+                              {ds.name} ({ds.protocolType})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-[#E2E8F0] space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="text-[11.5px] font-semibold text-[#0F172A]">
+                          DSP / Model Parameters
+                        </div>
+                        <span className="text-[10.5px] font-mono text-[#64748B]">
+                          {Object.keys(mergedParams).length} params
+                        </span>
+                      </div>
+                      {Object.entries(mergedParams).map(([k, val]) => {
+                        const options = enumOptions[k];
+                        return (
+                          <div key={k} className="space-y-1">
+                            <label className="text-[11px] font-mono text-[#475569]">{k}</label>
+                            {options ? (
+                              <select
+                                value={String(val)}
+                                onChange={(e) => updateSelectedNodeParam(k, e.target.value)}
+                                className="w-full h-8 px-2 rounded border border-[#CBD5E1] bg-white font-mono text-[12px]"
+                              >
+                                {options.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : typeof val === 'boolean' ? (
+                              <input
+                                type="checkbox"
+                                checked={val}
+                                onChange={(e) => updateSelectedNodeParam(k, e.target.checked)}
+                                className="ml-2 accent-[#15803D]"
+                              />
+                            ) : (
+                              <input
+                                type={typeof val === 'number' ? 'number' : 'text'}
+                                step="any"
+                                value={String(val)}
+                                onChange={(e) =>
+                                  updateSelectedNodeParam(
+                                    k,
+                                    typeof val === 'number' ? Number(e.target.value) : e.target.value,
+                                  )
+                                }
+                                className="w-full h-8 px-2.5 rounded border border-[#CBD5E1] font-mono text-[12px]"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={deleteSelectedNode}
-                    className="p-1.5 rounded border border-[#FECACA] text-[#D13438] hover:bg-[#FEF2F2] cursor-pointer"
-                    title="Delete Node"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11.5px] font-medium text-[#334155]">Node Label</label>
-                  <input
-                    type="text"
-                    value={selectedData.label}
-                    onChange={(e) => updateSelectedNodeLabel(e.target.value)}
-                    className="w-full h-8 px-2.5 rounded border border-[#CBD5E1] text-[12px]"
-                  />
-                </div>
-
-                {selectedData.category === 'sources' && (
-                  <div className="space-y-1">
-                    <label className="text-[11.5px] font-medium text-[#334155]">
-                      Bound Data Source
-                    </label>
-                    <select
-                      value={selectedData.dataSourceId ?? ''}
-                      onChange={(e) => {
-                        const val = e.target.value ? Number(e.target.value) : null;
-                        updateNodeDataSource(selectedNode.id, val);
-                      }}
-                      className="w-full h-8 px-2 rounded border border-[#CBD5E1] text-[12px]"
-                    >
-                      <option value="">Select source...</option>
-                      {dataSources.map((ds) => (
-                        <option key={ds.id} value={ds.id}>
-                          {ds.name} ({ds.protocolType})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <div className="pt-2 border-t border-[#E2E8F0] space-y-2.5">
-                  <div className="text-[11.5px] font-semibold text-[#0F172A]">
-                    DSP / Model Parameters
-                  </div>
-                  {Object.entries(selectedData.params || {}).map(([k, val]) => (
-                    <div key={k} className="space-y-1">
-                      <label className="text-[11px] font-mono text-[#475569]">{k}</label>
-                      {typeof val === 'boolean' ? (
-                        <input
-                          type="checkbox"
-                          checked={val}
-                          onChange={(e) => updateSelectedNodeParam(k, e.target.checked)}
-                          className="ml-2 accent-[#15803D]"
-                        />
-                      ) : (
-                        <input
-                          type={typeof val === 'number' ? 'number' : 'text'}
-                          step="any"
-                          value={String(val)}
-                          onChange={(e) =>
-                            updateSelectedNodeParam(
-                              k,
-                              typeof val === 'number' ? Number(e.target.value) : e.target.value,
-                            )
-                          }
-                          className="w-full h-8 px-2.5 rounded border border-[#CBD5E1] font-mono text-[12px]"
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
+                );
+              })()
             ) : (
               <div className="text-center py-10 px-4 text-[12px] text-[#64748B]">
                 Select any node on the pipeline canvas to inspect and tune its DSP or forecasting parameters.
