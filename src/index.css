@@ -11,6 +11,7 @@
   body,
   #root {
     height: 100%;
+    color-scheme: light;
     font-family: var(--font-sans);
     background-color: #F3F6FA;
     color: #0F172A;
@@ -47,6 +48,18 @@
 }
 
 /* React Flow Fluent Overrides */
+.react-flow {
+  color-scheme: light;
+  --xy-background-color: #FFFFFF;
+  --xy-background-color-default: #FFFFFF;
+  background-color: #FFFFFF;
+}
+
+.react-flow__background {
+  background-color: #FFFFFF;
+  z-index: 0;
+}
+
 .react-flow__node {
   border-radius: 10px;
 }

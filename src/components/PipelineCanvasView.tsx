@@ -731,7 +731,7 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
         <div className="flex-1 min-w-0 flex flex-col min-h-0">
           <div
             ref={wrapperRef}
-            className="flex-1 min-h-0 relative bg-[#F8FAFC]"
+            className="flex-1 min-h-0 relative bg-white"
             onDragOver={(e) => {
               e.preventDefault();
               e.dataTransfer.dropEffect = 'move';
@@ -739,6 +739,7 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
             onDrop={onDrop}
           >
             <ReactFlow
+              className="light"
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
@@ -760,9 +761,10 @@ const CanvasInner: React.FC<PipelineCanvasViewProps & {
               {showGrid && (
                 <Background
                   variant={BackgroundVariant.Dots}
-                  gap={18}
-                  size={1.2}
-                  color="#CBD5E1"
+                  gap={24}
+                  size={2.6}
+                  color="#94A3B8"
+                  bgColor="#FFFFFF"
                 />
               )}
             </ReactFlow>

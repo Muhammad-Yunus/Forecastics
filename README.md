@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./docs/icon.svg" alt="Forecastics Icon" width="76" height="76" />
+
 # Forecastics
 
 **Real-Time Signal Forecasting, DSP Pipeline Studio & ESP32 Edge-ML Platform**
@@ -66,6 +68,7 @@ Live verification of PostgreSQL / Drizzle ORM connectivity, RustFS S3 artifact b
 ```text
 forecastics/
 ├── docs/                                # Application screenshots & documentation assets
+│   ├── icon.svg
 │   ├── projects-dashboard.png
 │   ├── pipeline-canvas.png
 │   ├── data-sources.png

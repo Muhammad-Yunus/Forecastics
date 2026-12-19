@@ -3,9 +3,9 @@
     "projects": 20,
     "pipelines": 20,
     "dataSources": 8,
-    "models": 20,
+    "models": 21,
     "deployments": 20,
-    "telemetryLogs": 55
+    "telemetryLogs": 57
   },
   "projects": [
     {
@@ -17,106 +17,106 @@
       "samplingRateHz": 0.00028,
       "windowSize": 96,
       "windowUnit": "hrs",
-      "modelSummary": "Seasonal Detrend + LSTM + 95% CI",
-      "sourceLabel": "Open-Meteo Weather API",
+      "modelSummary": "LSTM Forecast",
+      "sourceLabel": "Open-Meteo Temp Feed",
       "sparklineJson": [
-        7.2,
-        7,
-        6.9,
-        6.5,
-        6,
-        5.8,
-        5.7,
-        5.1,
-        4.3,
-        3.9,
-        4.5,
+        3.2,
+        3.3,
+        3.5,
+        3.6,
+        3.5,
+        3.5,
+        3.4,
+        3.6,
+        4.2,
         4.8,
-        5.2,
+        5.6,
+        6.2,
+        6.7,
+        7.1,
+        7,
+        6.6,
+        6.2,
+        5.8,
         5.5,
+        5.4,
+        5.2,
         5.3,
-        4.9,
-        4.6,
-        4.3,
-        4,
-        3.8,
-        3.8,
-        3.5,
-        3.5,
-        3.5
+        5.2,
+        5.1
       ],
       "forecastPreviewJson": {
         "historical": [
-          7.2,
-          7,
-          6.9,
-          6.5,
-          6,
-          5.8,
-          5.7,
-          5.1,
-          4.3,
-          3.9,
-          4.5,
+          3.2,
+          3.3,
+          3.5,
+          3.6,
+          3.5,
+          3.5,
+          3.4,
+          3.6,
+          4.2,
           4.8,
-          5.2,
+          5.6,
+          6.2,
+          6.7,
+          7.1,
+          7,
+          6.6,
+          6.2,
+          5.8,
           5.5,
+          5.4,
+          5.2,
           5.3,
-          4.9,
-          4.6,
-          4.3,
-          4,
-          3.8,
-          3.8,
-          3.5,
-          3.5,
-          3.5
+          5.2,
+          5.1
         ],
         "forecast": [
-          3.18,
-          3.1611,
-          3.2128,
-          3.1752,
-          3.1089,
-          3.1692,
-          3.3564,
-          3.3927,
-          3.4735,
-          3.8199,
-          4.6555,
-          5.4069
+          6.3226,
+          6.1138,
+          6.0437,
+          5.8717,
+          5.6268,
+          5.4854,
+          5.3478,
+          5.0881,
+          5.0065,
+          5.2281,
+          6.0031,
+          6.7301
         ],
         "upper": [
-          3.7884,
-          4.0215,
-          4.2666,
-          4.392,
-          4.4694,
-          4.6595,
-          4.9661,
-          5.1136,
-          5.2988,
-          5.7439,
-          6.6734,
-          7.5145
+          6.9481,
+          6.9984,
+          7.1271,
+          7.1228,
+          7.0255,
+          7.0176,
+          7.0028,
+          6.8574,
+          6.8831,
+          7.2062,
+          8.0777,
+          8.897
         ],
         "lower": [
-          2.5716,
-          2.3007,
-          2.159,
-          1.9584,
-          1.7484,
-          1.6789,
-          1.7467,
-          1.6718,
-          1.6482,
-          1.8959,
-          2.6376,
-          3.2993
+          5.6971,
+          5.2292,
+          4.9603,
+          4.6206,
+          4.2281,
+          3.9532,
+          3.6928,
+          3.3188,
+          3.1299,
+          3.25,
+          3.9285,
+          4.5632
         ]
       },
       "createdAt": "2026-12-18T13:07:40.636Z",
-      "updatedAt": "2026-12-18T13:29:54.978Z"
+      "updatedAt": "2026-12-19T07:09:30.111Z"
     },
     {
       "id": 2,
@@ -2206,8 +2206,8 @@
           "id": "n1",
           "type": "signalNode",
           "position": {
-            "x": 40,
-            "y": 150
+            "x": 88.142144638404,
+            "y": -64.78802992518705
           },
           "data": {
             "label": "Open-Meteo Temp Feed",
@@ -2219,15 +2219,60 @@
             "params": {
               "url": "https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,wind_speed_10m,shortwave_radiation,surface_pressure,soil_moisture_0_to_1cm,precipitation,cloud_cover&past_days=5&forecast_days=1",
               "jsonPath": "hourly.temperature_2m"
-            }
-          }
+            },
+            "waveform": [
+              5.2,
+              5.3,
+              5.2,
+              4.8,
+              4.4,
+              4.1,
+              3.9,
+              3.6,
+              3.4,
+              3.1,
+              3,
+              3.1,
+              3.2,
+              3.3,
+              3.5,
+              3.6,
+              3.5,
+              3.5,
+              3.4,
+              3.6,
+              4.2,
+              4.8,
+              5.6,
+              6.2,
+              6.7,
+              7.1,
+              7,
+              6.6,
+              6.2,
+              5.8,
+              5.5,
+              5.4,
+              5.2,
+              5.3,
+              5.2,
+              5.1
+            ],
+            "statusText": "288 samples"
+          },
+          "measured": {
+            "width": 215,
+            "height": 114
+          },
+          "selected": false,
+          "dragging": false
         },
         {
           "id": "n2",
           "type": "signalNode",
           "position": {
-            "x": 290,
-            "y": 150
+            "x": 121.50249376558605,
+            "y": 146.29675810473816
           },
           "data": {
             "label": "Sliding Window",
@@ -2238,15 +2283,60 @@
             "params": {
               "windowSize": 96,
               "hopSize": 12
-            }
-          }
+            },
+            "waveform": [
+              5.2,
+              5.3,
+              5.2,
+              4.8,
+              4.4,
+              4.1,
+              3.9,
+              3.6,
+              3.4,
+              3.1,
+              3,
+              3.1,
+              3.2,
+              3.3,
+              3.5,
+              3.6,
+              3.5,
+              3.5,
+              3.4,
+              3.6,
+              4.2,
+              4.8,
+              5.6,
+              6.2,
+              6.7,
+              7.1,
+              7,
+              6.6,
+              6.2,
+              5.8,
+              5.5,
+              5.4,
+              5.2,
+              5.3,
+              5.2,
+              5.1
+            ],
+            "statusText": "96 pts (sliding window)"
+          },
+          "measured": {
+            "width": 215,
+            "height": 114
+          },
+          "selected": false,
+          "dragging": false
         },
         {
           "id": "n3",
           "type": "signalNode",
           "position": {
-            "x": 540,
-            "y": 150
+            "x": 419.64463840399003,
+            "y": 70.38029925187033
           },
           "data": {
             "label": "Seasonal Detrend",
@@ -2256,15 +2346,60 @@
             "badge": "PCU",
             "params": {
               "period": 24
-            }
-          }
+            },
+            "waveform": [
+              3.9042,
+              3.7042,
+              3.6292,
+              3.5292,
+              3.4542,
+              3.4542,
+              3.5042,
+              3.5542,
+              3.6792,
+              3.6542,
+              3.9042,
+              4.2042,
+              3.1042,
+              3.4042,
+              3.6542,
+              3.9042,
+              4.0292,
+              4.1542,
+              4.1792,
+              4.6292,
+              5.3042,
+              5.6792,
+              5.7042,
+              5.5792,
+              5.4042,
+              5.5042,
+              5.4292,
+              5.3292,
+              5.2542,
+              5.1542,
+              5.1042,
+              5.3542,
+              5.4792,
+              5.8542,
+              6.1042,
+              6.2042
+            ],
+            "statusText": "96 pts (seasonal detrend)"
+          },
+          "measured": {
+            "width": 215,
+            "height": 114
+          },
+          "selected": false,
+          "dragging": false
         },
         {
           "id": "n4",
           "type": "signalNode",
           "position": {
-            "x": 790,
-            "y": 150
+            "x": 751.1159600997506,
+            "y": 151.85162094763092
           },
           "data": {
             "label": "LSTM Forecast",
@@ -2274,15 +2409,92 @@
             "badge": "PCU",
             "params": {
               "horizonSteps": 24
-            }
-          }
+            },
+            "waveform": [
+              3.5,
+              3.5,
+              3.4,
+              3.6,
+              4.2,
+              4.8,
+              5.6,
+              6.2,
+              6.7,
+              7.1,
+              7,
+              6.6,
+              6.2,
+              5.8,
+              5.5,
+              5.4,
+              5.2,
+              5.3,
+              5.2,
+              5.1
+            ],
+            "forecastOverlay": [
+              6.3226,
+              6.1138,
+              6.0437,
+              5.8717,
+              5.6268,
+              5.4854,
+              5.3478,
+              5.0881,
+              5.0065,
+              5.2281,
+              6.0031,
+              6.7301,
+              7.4069,
+              7.7063
+            ],
+            "upperBound": [
+              6.9481,
+              6.9985,
+              7.1271,
+              7.1227,
+              7.0255,
+              7.0177,
+              7.0027,
+              6.8574,
+              6.8831,
+              7.2062,
+              8.0777,
+              8.897,
+              9.6623,
+              10.0468
+            ],
+            "lowerBound": [
+              5.697,
+              5.2292,
+              4.9602,
+              4.6206,
+              4.228,
+              3.9532,
+              3.6928,
+              3.3189,
+              3.1299,
+              3.25,
+              3.9285,
+              4.5632,
+              5.1515,
+              5.3658
+            ],
+            "statusText": "lstm forecast (+24)"
+          },
+          "measured": {
+            "width": 215,
+            "height": 114
+          },
+          "selected": false,
+          "dragging": false
         },
         {
           "id": "n5",
           "type": "signalNode",
           "position": {
-            "x": 1050,
-            "y": 60
+            "x": 1046.296758104738,
+            "y": -34.43266832917706
           },
           "data": {
             "label": "Confidence Estimator",
@@ -2292,15 +2504,92 @@
             "badge": "PCU",
             "params": {
               "confidenceLevel": 0.95
-            }
-          }
+            },
+            "waveform": [
+              3.5,
+              3.5,
+              3.4,
+              3.6,
+              4.2,
+              4.8,
+              5.6,
+              6.2,
+              6.7,
+              7.1,
+              7,
+              6.6,
+              6.2,
+              5.8,
+              5.5,
+              5.4,
+              5.2,
+              5.3,
+              5.2,
+              5.1
+            ],
+            "forecastOverlay": [
+              6.3226,
+              6.1138,
+              6.0437,
+              5.8717,
+              5.6268,
+              5.4854,
+              5.3478,
+              5.0881,
+              5.0065,
+              5.2281,
+              6.0031,
+              6.7301,
+              7.4069,
+              7.7063
+            ],
+            "upperBound": [
+              6.9481,
+              6.9984,
+              7.1271,
+              7.1228,
+              7.0255,
+              7.0176,
+              7.0028,
+              6.8574,
+              6.8831,
+              7.2062,
+              8.0777,
+              8.897,
+              9.6623,
+              10.0468
+            ],
+            "lowerBound": [
+              5.6971,
+              5.2292,
+              4.9603,
+              4.6206,
+              4.2281,
+              3.9532,
+              3.6928,
+              3.3188,
+              3.1299,
+              3.25,
+              3.9285,
+              4.5632,
+              5.1515,
+              5.3658
+            ],
+            "statusText": "95% Conformal CI"
+          },
+          "measured": {
+            "width": 215,
+            "height": 114
+          },
+          "selected": false,
+          "dragging": false
         },
         {
           "id": "n6",
           "type": "signalNode",
           "position": {
-            "x": 1310,
-            "y": 60
+            "x": 1335.9226932668328,
+            "y": 37.78054862842892
           },
           "data": {
             "label": "Live Forecast Scope",
@@ -2309,8 +2598,85 @@
             "category": "postprocessing",
             "params": {
               "showCi": true
-            }
-          }
+            },
+            "waveform": [
+              3.5,
+              3.5,
+              3.4,
+              3.6,
+              4.2,
+              4.8,
+              5.6,
+              6.2,
+              6.7,
+              7.1,
+              7,
+              6.6,
+              6.2,
+              5.8,
+              5.5,
+              5.4,
+              5.2,
+              5.3,
+              5.2,
+              5.1
+            ],
+            "forecastOverlay": [
+              6.3226,
+              6.1138,
+              6.0437,
+              5.8717,
+              5.6268,
+              5.4854,
+              5.3478,
+              5.0881,
+              5.0065,
+              5.2281,
+              6.0031,
+              6.7301,
+              7.4069,
+              7.7063
+            ],
+            "upperBound": [
+              6.9481,
+              6.9984,
+              7.1271,
+              7.1228,
+              7.0255,
+              7.0176,
+              7.0028,
+              6.8574,
+              6.8831,
+              7.2062,
+              8.0777,
+              8.897,
+              9.6623,
+              10.0468
+            ],
+            "lowerBound": [
+              5.6971,
+              5.2292,
+              4.9603,
+              4.6206,
+              4.2281,
+              3.9532,
+              3.6928,
+              3.3188,
+              3.1299,
+              3.25,
+              3.9285,
+              4.5632,
+              5.1515,
+              5.3658
+            ],
+            "statusText": "Forecast + 3 Alert(s)"
+          },
+          "measured": {
+            "width": 215,
+            "height": 146
+          },
+          "selected": true,
+          "dragging": false
         },
         {
           "id": "n7",
@@ -2328,8 +2694,55 @@
               "zThreshold": 3.5,
               "cusumK": 0.75,
               "cusumH": 5
-            }
-          }
+            },
+            "waveform": [
+              5.2,
+              5.3,
+              5.2,
+              4.8,
+              4.4,
+              4.1,
+              3.9,
+              3.6,
+              3.4,
+              3.1,
+              3,
+              3.1,
+              3.2,
+              3.3,
+              3.5,
+              3.6,
+              3.5,
+              3.5,
+              3.4,
+              3.6,
+              4.2,
+              4.8,
+              5.6,
+              6.2,
+              6.7,
+              7.1,
+              7,
+              6.6,
+              6.2,
+              5.8,
+              5.5,
+              5.4,
+              5.2,
+              5.3,
+              5.2,
+              5.1
+            ],
+            "anomalyIndices": [
+              12
+            ],
+            "statusText": "3 Drift/Outlier(s)"
+          },
+          "measured": {
+            "width": 215,
+            "height": 150
+          },
+          "selected": false
         }
       ],
       "edgesJson": [
@@ -2370,7 +2783,7 @@
           "animated": false
         }
       ],
-      "updatedAt": "2026-12-18T13:07:40.636Z"
+      "updatedAt": "2026-12-19T07:01:29.212Z"
     },
     {
       "id": 2,
@@ -5346,10 +5759,10 @@
       "payloadParser": "JSON Formatted (Sensor Payload)",
       "status": "Ready",
       "rustfsObjectKey": null,
-      "lastLatencyMs": 250.7,
+      "lastLatencyMs": 985,
       "lastMsgRate": null,
       "rowCount": 144,
-      "updatedAt": "2026-12-18T13:07:43.994Z"
+      "updatedAt": "2026-12-19T07:09:12.542Z"
     },
     {
       "id": 2,
@@ -6171,13 +6584,32 @@
         "seasonalPeriod": 24
       },
       "trainedAt": "2026-12-18T13:07:51.494Z"
+    },
+    {
+      "id": 21,
+      "projectId": 1,
+      "version": "v1.1",
+      "rustfsWeightsKey": "models/weather-station-temperature-forecast/v1.1/weights.json",
+      "rustfsFirmwareKey": null,
+      "mae": 0.612,
+      "rmse": 0.694,
+      "mape": 12.76,
+      "accuracyPct": 87.2,
+      "horizonSteps": 24,
+      "modelParamsJson": {
+        "lagCount": 12,
+        "seasonalPeriod": 24,
+        "sampleCount": 144,
+        "sourceLabel": "Live Stream Buffer"
+      },
+      "trainedAt": "2026-12-19T07:01:20.057Z"
     }
   ],
   "deployments": [
     {
       "id": 1,
       "projectId": 1,
-      "modelId": 20,
+      "modelId": 21,
       "apiStatus": "Active",
       "deployMode": "HTTP REST Endpoint",
       "tokenHash": "5e308c93adf1dc807728c2f5d16bc03d7b9fcc2b2eaf9294cbfac7e34e1e6d8e",
@@ -6190,7 +6622,7 @@
       "enableFastFft": true,
       "windowing": "Hamming",
       "horizonSteps": 24,
-      "updatedAt": "2026-12-18T13:07:51.500Z"
+      "updatedAt": "2026-12-19T07:01:20.057Z"
     },
     {
       "id": 2,
@@ -11107,6 +11539,105 @@
         ]
       },
       "createdAt": "2026-12-18T13:07:52.625Z"
+    },
+    {
+      "id": 56,
+      "projectId": 1,
+      "sourceName": "OpenMeteo_Berlin_Weather_API",
+      "level": "WARN",
+      "message": "Anomaly/Drift [Modified Z-Score (MAD)]: |M_i| = 5.42 > 3.5 (MAD=0.160) | MAE: 0.612 | CUSUM max: 3.31 | Latency: 24.42 ms",
+      "meanValue": 4.92,
+      "mae": 0.612,
+      "rmse": 0.694,
+      "mape": 12.76,
+      "latencyMs": 24.42,
+      "withinCi": 100,
+      "forecastJson": {
+        "historical": [
+          3.2,
+          3.3,
+          3.5,
+          3.6,
+          3.5,
+          3.5,
+          3.4,
+          3.6,
+          4.2,
+          4.8,
+          5.6,
+          6.2,
+          6.7,
+          7.1,
+          7,
+          6.6,
+          6.2,
+          5.8,
+          5.5,
+          5.4,
+          5.2,
+          5.3,
+          5.2,
+          5.1
+        ],
+        "forecast": [
+          6.3226,
+          6.1138,
+          6.0437,
+          5.8717,
+          5.6268,
+          5.4854,
+          5.3478,
+          5.0881,
+          5.0065,
+          5.2281,
+          6.0031,
+          6.7301
+        ],
+        "upper": [
+          6.9481,
+          6.9984,
+          7.1271,
+          7.1228,
+          7.0255,
+          7.0176,
+          7.0028,
+          6.8574,
+          6.8831,
+          7.2062,
+          8.0777,
+          8.897
+        ],
+        "lower": [
+          5.6971,
+          5.2292,
+          4.9603,
+          4.6206,
+          4.2281,
+          3.9532,
+          3.6928,
+          3.3188,
+          3.1299,
+          3.25,
+          3.9285,
+          4.5632
+        ]
+      },
+      "createdAt": "2026-12-19T07:00:46.372Z"
+    },
+    {
+      "id": 57,
+      "projectId": 1,
+      "sourceName": "Training Engine",
+      "level": "INFO",
+      "message": "Trained v1.1 on 144 samples (Live Stream Buffer) | MAE: 0.612 | RMSE: 0.694 | Acc: 87.2%",
+      "meanValue": null,
+      "mae": 0.612,
+      "rmse": 0.694,
+      "mape": 12.76,
+      "latencyMs": 6.09,
+      "withinCi": 100,
+      "forecastJson": null,
+      "createdAt": "2026-12-19T07:01:20.096Z"
     }
   ],
   "catalogInitialized": true
